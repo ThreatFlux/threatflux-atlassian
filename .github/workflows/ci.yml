@@ -35,13 +35,13 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: 2
-  RUSTUP_TOOLCHAIN: 1.100.0
+  RUSTUP_TOOLCHAIN: 1.100.1
   RUST_BACKTRACE: 1
   RUSTFLAGS: -D warnings
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
-  RUST_STABLE_VERSION: 1.100.0
+  RUST_STABLE_VERSION: 1.100.1
   RUST_MSRV_VERSION: 1.97.1
 
 jobs:
@@ -148,7 +148,7 @@ jobs:
             rust: stable
     continue-on-error: ${{ matrix.rust == 'nightly' }}
     env:
-      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.0' || matrix.rust }}
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.1' || matrix.rust }}
 
     steps:
       - name: Checkout
@@ -275,9 +275,9 @@ jobs:
           cargo --version
 
       - name: Install cargo-hack
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-hack@0.6.46
+          tool: cargo-hack@0.6.47
 
       - name: Cache cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -287,7 +287,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-1.100.0-features-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-1.100.1-features-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Check no default features
         run: cargo check --locked --workspace --no-default-features
@@ -378,7 +378,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-1.100.0-bench-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-1.100.1-bench-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Check benchmarks compile
         run: cargo bench --locked --workspace --all-features --no-run
@@ -411,9 +411,9 @@ jobs:
           cargo --version
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-llvm-cov@0.9.1
+          tool: cargo-llvm-cov@0.9.4
 
       - name: Cache cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -423,7 +423,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-1.100.0-coverage-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-1.100.1-coverage-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Generate coverage
         run: |

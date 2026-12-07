@@ -16,9 +16,9 @@ repository = "https://github.com/ThreatFlux/threatflux-atlassian"
 homepage = "https://github.com/ThreatFlux/threatflux-atlassian"
 
 [workspace.dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 base64 = "0.23.1"
-clap = { version = "4.6.9", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 # `default-features = false` has to live here, not on the member entries. When a
 # member writes `threatflux-atlassian-sdk = { workspace = true, default-features
 # = false }` and this table does not spell `default-features` out, cargo drops
@@ -31,19 +31,19 @@ threatflux-atlassian-sdk = { path = "crates/threatflux-atlassian-sdk", version =
 # no `version` field, so `cargo publish` strips the entry; inheriting it from
 # here would also make `cargo deny` unable to resolve the versionless entry.
 dotenvy = "0.15.7"
-fluxencrypt = "0.8.3"
+fluxencrypt = "0.8.5"
 # Hex encoding for the dedupe label digests. The Action's legacy label ladder
 # has to reproduce an existing on-Jira label byte for byte, so the encoding is a
 # wire format rather than a formatting detail; a shared, lowercase-only encoder
 # is one fewer place for a `{:02X}` to silently move a label.
 hex = "0.4.3"
-jiff = { version = "1.0.1", default-features = false, features = ["std"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 rand = "0.10.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "multipart", "query", "rustls"] }
 regex = "1.13.2"
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 yaml_serde = "0.10.7"
 serial_test = "4.0.1"
 # SHA-1 is here for one reason: recognising legacy dedupe labels that an earlier
@@ -53,7 +53,7 @@ serial_test = "4.0.1"
 # security primitive. Kept on the same major as `sha2` so both resolve the one
 # `digest` trait.
 sha1 = "0.11.0"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["fs", "macros", "rt-multi-thread", "sync"] }
 tokio-test = "0.4.6"

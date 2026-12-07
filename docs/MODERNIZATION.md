@@ -1,15 +1,15 @@
 # SDK dependency modernization
 
-## Current state, 2026-11-12
+## Current state, 2026-12-07
 
-The workspace uses published FluxEncrypt 0.8.0 with RSA 0.10 and AWS-LC private
+The workspace uses published FluxEncrypt 0.8.5 with RSA 0.10 and AWS-LC private
 operations. The former RSA advisory exceptions have been removed from both
 audit configurations. The encrypted-environment feature gates and compatibility
-checks remain in hosted CI. Development Rust is 1.100.0 and the supported minimum
+checks remain in hosted CI. Development Rust is 1.100.1 and the supported minimum
 remains 1.97.1.
 
-Tool pins are cargo-llvm-cov 0.9.1, cargo-audit 0.23.0, cargo-deny 0.20.2,
-cargo-cyclonedx 0.5.10 and cargo-hack 0.6.46. Container publication stages source
+Tool pins are cargo-llvm-cov 0.9.4, cargo-audit 0.23.0, cargo-deny 0.22.3,
+cargo-cyclonedx 0.5.10 and cargo-hack 0.6.47. Container publication stages source
 tags, validates exact image digests, and serializes mutable alias promotion
 against fresh main and stable release references.
 
