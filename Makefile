@@ -87,11 +87,11 @@ dev-setup: ## Install development tools
 	@printf '$(CYAN)Installing development tools...$(NC)\n'
 	@rustup toolchain install $(RUST_TOOLCHAIN) --profile minimal
 	@rustup component add rustfmt clippy llvm-tools-preview --toolchain $(RUST_TOOLCHAIN)
-	@$(CARGO) install cargo-llvm-cov --locked --version 0.9.1
+	@$(CARGO) install cargo-llvm-cov --locked --version 0.9.4
 	@$(CARGO) install cargo-audit --locked --version 0.23.0
-	@$(CARGO) install cargo-deny --locked --version 0.20.2
+	@$(CARGO) install cargo-deny --locked --version 0.22.3
 	@$(CARGO) install cargo-cyclonedx --locked --version 0.5.10
-	@$(CARGO) install cargo-hack --locked --version 0.6.46
+	@$(CARGO) install cargo-hack --locked --version 0.6.47
 	@printf '$(GREEN)Development tools installed!$(NC)\n'
 
 # The hook body is written with printf, not `echo '...\n...'`: /bin/bash emits a

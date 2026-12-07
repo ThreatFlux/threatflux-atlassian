@@ -16,9 +16,9 @@ repository = "https://github.com/ThreatFlux/threatflux-atlassian"
 homepage = "https://github.com/ThreatFlux/threatflux-atlassian"
 
 [workspace.dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 base64 = "0.23.1"
-clap = { version = "4.6.9", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 # `default-features = false` has to live here, not on the member entries. When a
 # member writes `threatflux-atlassian-sdk = { workspace = true, default-features
 # = false }` and this table does not spell `default-features` out, cargo drops
