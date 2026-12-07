@@ -35,13 +35,13 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: 2
-  RUSTUP_TOOLCHAIN: 1.100.0
+  RUSTUP_TOOLCHAIN: 1.100.1
   RUST_BACKTRACE: 1
   RUSTFLAGS: -D warnings
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
-  RUST_STABLE_VERSION: 1.100.0
+  RUST_STABLE_VERSION: 1.100.1
   RUST_MSRV_VERSION: 1.97.1
 
 jobs:
@@ -148,7 +148,7 @@ jobs:
             rust: stable
     continue-on-error: ${{ matrix.rust == 'nightly' }}
     env:
-      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.0' || matrix.rust }}
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust == 'stable' && '1.100.1' || matrix.rust }}
 
     steps:
       - name: Checkout
@@ -287,7 +287,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-1.100.0-features-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-1.100.1-features-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Check no default features
         run: cargo check --locked --workspace --no-default-features
@@ -378,7 +378,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-1.100.0-bench-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-1.100.1-bench-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Check benchmarks compile
         run: cargo bench --locked --workspace --all-features --no-run
@@ -423,7 +423,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-1.100.0-coverage-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-1.100.1-coverage-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Generate coverage
         run: |
