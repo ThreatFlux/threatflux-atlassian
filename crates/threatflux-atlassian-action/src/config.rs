@@ -341,7 +341,6 @@ pub const MILESTONE_GATED_KEYS: &[&str] = &[
     "update.when_resolved",
     "migration.adopt",
     "migration.summary_fallback",
-    "migration.legacy_labels",
 ];
 
 /// Values [`LegacyLabelConfig::digest`] admits.
@@ -729,14 +728,6 @@ fn validate_milestone_gate(rule: &RuleConfig) -> Result<()> {
             &rule.id,
             "migration.summary_fallback",
             "true",
-        ));
-    }
-
-    if !rule.migration.legacy_labels.is_empty() {
-        return Err(gated_until_reconciliation_engine(
-            &rule.id,
-            "migration.legacy_labels",
-            &format!("{} entries", rule.migration.legacy_labels.len()),
         ));
     }
 
@@ -1784,25 +1775,14 @@ mod tests {
             assert_eq!(config.rules[0].jira.dedupe.identity, *value);
         }
 
-        // The legacy-label values are recognised -- the digest and the preimage
-        // position resolve, and the entry builds a usable spec -- and the block
-        // they sit in is then refused as a whole. That the error is the gate's
-        // and not the digest's is what proves the value was recognised.
         for value in SUPPORTED_LEGACY_DIGESTS {
             let yaml = config_with_legacy_label("acme", value, "12", "[repository.full_name]", "");
             assert_eq!(
-                load_schema_from_str(&yaml).rules[0].migration.legacy_labels[0].digest,
+                load_config_from_str(&yaml).unwrap().rules[0]
+                    .migration
+                    .legacy_labels[0]
+                    .digest,
                 *value
-            );
-
-            let Err(error) = load_config_from_str(&yaml) else {
-                panic!("a legacy_labels block is gated and must not load");
-            };
-            let rendered = format!("{error:#}");
-            assert!(
-                rendered.contains("migration.legacy_labels")
-                    && rendered.contains(RECONCILIATION_MILESTONE),
-                "digest {value}: unexpected error: {rendered}"
             );
         }
 
@@ -1810,16 +1790,11 @@ mod tests {
             let yaml =
                 config_with_default_legacy_label(&format!("          preimage_prefix: {value}\n"));
             assert_eq!(
-                load_schema_from_str(&yaml).rules[0].migration.legacy_labels[0].preimage_prefix,
+                load_config_from_str(&yaml).unwrap().rules[0]
+                    .migration
+                    .legacy_labels[0]
+                    .preimage_prefix,
                 *value
-            );
-
-            let Err(error) = load_config_from_str(&yaml) else {
-                panic!("a legacy_labels block is gated and must not load");
-            };
-            assert!(
-                format!("{error:#}").contains(RECONCILIATION_MILESTONE),
-                "preimage_prefix {value}: unexpected error: {error:#}"
             );
         }
     }
@@ -2234,10 +2209,6 @@ mod tests {
                 "migration.summary_fallback",
                 config_with("    migration:\n      summary_fallback: true\n", ""),
             ),
-            (
-                "migration.legacy_labels",
-                config_with_default_legacy_label(""),
-            ),
         ] {
             assert!(
                 MILESTONE_GATED_KEYS.contains(&key),
@@ -2261,7 +2232,7 @@ mod tests {
 
         assert_eq!(
             MILESTONE_GATED_KEYS.len(),
-            5,
+            4,
             "a key was added to the gate list without a case here"
         );
     }

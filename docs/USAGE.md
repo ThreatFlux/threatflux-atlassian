@@ -306,17 +306,8 @@ issues labelled by an earlier scheme are still found. They are per rule rather t
 one GitHub event can match several rules routing to different projects, and those rules do not have to
 agree on a policy.
 
-**Part of this surface is schema that arrives ahead of its behaviour, and the loader refuses the part that
-is not wired yet.** What ships today is the dedupe identity and the lookup that reads it. The keys that
-decide what to *write* onto an issue that already exists — `on_existing` beyond its default, and the whole
-`migration` block — are parsed and validated and then rejected, with an error naming the milestone they
-arrive in. They are rejected rather than accepted-and-ignored on purpose: a consumer who is told a key is
-not implemented yet edits their config, while a consumer who believes every duplicate delivery is being
-commented onto its Jira issue, and is wrong, finds out only when somebody asks why the audit trail is
-empty. Nothing consumes these keys in any released version, so nothing that works today is refused.
-
-A config that names none of these keys behaves exactly as it did before, with one exception —
-`dedupe.identity`, called out below.
+The Action uses the configured dedupe identity and any declared legacy label formats when looking for an
+existing issue. It rejects settings that require update or adoption behavior still under development.
 
 #### What ships today
 
@@ -360,7 +351,6 @@ Setting any of these fails the config load today. The error names the key and th
 | `update.when_resolved` | M4 |
 | `migration.adopt` | M4 |
 | `migration.summary_fallback` | M4 |
-| `migration.legacy_labels` | M4 |
 <!-- END ACTION_CONFIG_GATED_KEYS -->
 
 `on_existing` will be what the rule does with an issue it finds instead of creating one. `noop` — the
@@ -387,7 +377,7 @@ any dedupe label existed. It will stay off by default because `summary ~ "..."` 
 will happily return a different issue sharing words with this one; when it is on, a summary-only match is
 kept only if the summary is byte-for-byte the one this rule renders.
 
-`migration.legacy_labels` will declare label formats to recognise, in precedence order, in addition to the
+`migration.legacy_labels` declares label formats to recognise, in precedence order, in addition to the
 two the lookup registers on its own — the canonical label and the SHA-256/12 label this Action wrote
 through `0.4.x`. Those two need no configuration and are queried today. Every parameter of the hashed
 preimage is a key because none of them can be inferred from a label string, and a wrong guess in a release
@@ -395,23 +385,17 @@ costs a release cycle where a wrong guess here costs an edit. Declare a format o
 strings and the events that produced them; a format that is close but not exact matches nothing, and
 nothing is what a missed match looks like.
 
-A format can still be worked out today, and should be: the `dedupe-label` subcommand takes a candidate
-format on the command line rather than from the config, prints every label the ladder would ask for and the
-exact JQL it would ask with, and touches no network. Run a candidate against a real delivery and a real
-Jira label until they match, then keep it for M4. See the Action's README for the invocation.
+The `dedupe-label` subcommand includes each rule's configured formats and any `--legacy` candidates.
+It prints the labels and JQL without contacting Jira. Compare the output against an existing Jira label before
+adding a candidate to production configuration. See the Action's README for the invocation.
 
-The shape those keys take when they land:
+For example, add a verified SHA-256/16 format to a rule:
 
 ```yaml
-# Every key in this block fails the config load today. It is the schema M4 will read.
+# Include the rule's existing when, extract, and jira settings.
 rules:
   - id: dependabot-high-issues
-    on_existing: update_and_comment
-    update:
-      when_resolved: reconcile
     migration:
-      adopt: true
-      summary_fallback: false
       legacy_labels:
         - id: acme-sha256-16
           digest: sha256

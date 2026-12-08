@@ -557,8 +557,7 @@ pub struct LadderLabel {
 
 /// Knobs on [`build_lookup_plan`] beyond what the rule itself carries.
 ///
-/// Both default to off, so a plan built with [`LookupOptions::default`] asks
-/// exactly what today's reconciliation asks plus the auto-registered `v0` rung.
+/// The default asks for the canonical and auto-registered `v0` labels.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LookupOptions {
     /// Legacy rungs, in precedence order, after the auto-registered `v0` rung.
@@ -573,6 +572,21 @@ pub struct LookupOptions {
 }
 
 impl LookupOptions {
+    /// Resolve the additional legacy label formats declared in the rule.
+    pub fn from_rule(rule: &RuleConfig) -> Result<Self> {
+        let prefix = rule_label_prefix(rule);
+        let legacy_labels = rule
+            .migration
+            .legacy_labels
+            .iter()
+            .map(|entry| entry.to_spec(prefix))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            legacy_labels,
+            summary_fallback: None,
+        })
+    }
+
     /// Registers legacy rungs, in precedence order.
     #[must_use]
     pub fn with_legacy_labels<I>(mut self, specs: I) -> Self
