@@ -124,14 +124,14 @@ explicit configuration.
 | `JIRA_TIMEOUT` | No | `60` | Seconds; an invalid integer is an error. |
 | `JIRA_HOST_POLICY` | No | `atlassian-cloud` | `atlassian-cloud` or `allowlist:<host>[,<host>]`. The `loopback` token is refused. |
 | `JIRA_VERIFY_SSL` | No | `true` | Read only so that a value meaning *disabled* is a hard error. |
-| `JIRA_MAX_RETRIES` | No | `3` | Stored but not executed automatically; invalid values are ignored. |
+| `JIRA_MAX_RETRIES` | No | `3` | Maximum automatic retries for transient Jira REST read failures. Use `0` to disable. Invalid values are ignored. |
 
 Neither the transport scheme requirement nor certificate verification may be relaxed from the environment; both are
 relaxable only by an explicit code call. That is why there is no `JIRA_CERT_PATH` and no way to spell
 `JIRA_VERIFY_SSL=false` — see [TLS and Proxy Behavior](#tls-and-proxy-behavior) for the code calls that replace them.
 
-The default retry delay is one second and can be changed only through the builder or `with_retries`; it is also stored
-but not executed by the request path. The client disables system proxy discovery, so proxy environment variables are
+The initial backoff for eligible reads is one second. Change it through the builder or `with_retries`.
+The client disables system proxy discovery, so proxy environment variables are
 not honored. See the [full configuration reference](https://github.com/ThreatFlux/threatflux-atlassian/blob/main/docs/SDK_CONFIGURATION.md)
 for encrypted inputs, precedence, TLS, error, retry, and logging behavior.
 
@@ -185,8 +185,10 @@ All public operations return `threatflux_atlassian_sdk::Result<T>` with `Atlassi
 - `is_retryable()` recognizes `RateLimit`, `Timeout`, and `Http` errors with status 500 or greater. A Jira 5xx response
   mapped to `JiraApi` is not classified as retryable by that helper.
 
-No SDK method automatically retries, sleeps, or honors `Retry-After`. Apply bounded exponential backoff with jitter in
-the calling application, and only retry operations whose idempotency you understand.
+Jira REST reads retry connection failures, request timeouts, and HTTP 429, 502, 503, and 504 before response body decoding.
+Backoff is exponential with jitter and honors `Retry-After` up to the 60-second per-delay limit. A longer server delay
+returns the response error immediately so callers can reschedule. REST writes and Remote MCP requests keep their
+single-attempt behavior. Reconcile the result of an ambiguous write before sending it again.
 
 ## TLS and Proxy Behavior
 

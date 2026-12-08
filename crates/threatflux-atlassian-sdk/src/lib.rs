@@ -111,6 +111,7 @@ pub mod error;
 pub mod jql;
 mod oauth_timestamp;
 pub mod remote_client;
+mod retry;
 pub mod search;
 pub mod secret;
 pub mod types;

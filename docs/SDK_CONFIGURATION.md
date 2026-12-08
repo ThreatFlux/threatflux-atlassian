@@ -39,7 +39,7 @@ construction cannot smuggle a destination past it.
 | `JIRA_TIMEOUT` | No | Unsigned integer seconds; an invalid value is an error. |
 | `JIRA_HOST_POLICY` | No | `atlassian-cloud` (the default) or `allowlist:<host>[,<host>]`. The `loopback` token is refused. An empty or unrecognized value is an error. |
 | `JIRA_VERIFY_SSL` | No | Read only in order to refuse a downgrade. A value meaning *disabled* is a hard configuration error; a value meaning *enabled* leaves the default in place. |
-| `JIRA_MAX_RETRIES` | No | Unsigned integer stored in the config. Invalid values are silently ignored. No automatic retry occurs. |
+| `JIRA_MAX_RETRIES` | No | Maximum additional attempts for transient Jira REST read failures. `0` disables retries. Invalid values are ignored. |
 <!-- END ENV_VARS -->
 
 \* `JIRA_USERNAME` and `JIRA_API_TOKEN` can each be supplied through their encrypted alternatives below.
@@ -76,7 +76,7 @@ policy — matched against the URL host — could not see it. A query survives p
 every request the SDK makes.
 
 There is no environment variable for `retry_delay`. Set it with `AtlassianConfigBuilder::retries` or
-`AtlassianConfig::with_retries`; this still does not enable automatic retries.
+`AtlassianConfig::with_retries`.
 
 ## Source Precedence
 
@@ -193,17 +193,15 @@ compared against the URL host, which excludes the port; the only `:` an entry ma
 
 ## Retries and Rate Limits
 
-No direct or Remote MCP method automatically retries. `max_retries` and `retry_delay` are configuration data only. A
-`429` response becomes `AtlassianError::RateLimit`, but the SDK does not parse `Retry-After` or delay the caller.
+Jira REST GET requests and the two read-only enhanced JQL POSTs retry connection failures, request timeouts, and
+HTTP 429, 502, 503, and 504. `JIRA_MAX_RETRIES` limits additional attempts after the first request and `JIRA_TIMEOUT`
+applies to each attempt. Backoff starts at `retry_delay`, doubles with jitter, and honors `Retry-After` in either
+seconds or HTTP-date format. Each delay is capped at 60 seconds. If the server asks for a longer wait, the SDK
+returns the original error so the caller can reschedule without making an early request. Successful responses are
+decoded once. Use a caller deadline to limit total elapsed time across attempts.
 
-Add retry policy in the application layer:
-
-- cap attempts and total elapsed time;
-- use exponential backoff with jitter;
-- honor server guidance when available;
-- retry reads more freely than mutations;
-- establish an idempotency or reconciliation strategy before retrying issue creation, comments, transitions,
-  attachments, or other writes.
+The automatic policy applies to REST reads only. Reconcile Jira issue creation, comments, transitions,
+attachments, and other writes before retrying them in an application.
 
 `AtlassianError::is_retryable()` returns true for `RateLimit`, `Timeout`, and `Http` with a status of 500 or greater.
 Most non-special Jira HTTP failures are converted to `JiraApi`, so a Jira 5xx represented by that variant is not marked
