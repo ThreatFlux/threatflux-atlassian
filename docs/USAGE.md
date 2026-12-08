@@ -411,7 +411,7 @@ rules:
 
 | Legacy entry key | Meaning | Default |
 |---|---|---|
-| `id` | Name this format is reported under; unique within the rule | required |
+| `id` | Name this format is reported under. Use a unique ID within the rule and its CLI candidates. | required |
 | `digest` | Hash the preimage is run through | required |
 | `hex_chars` | Leading hex characters of the digest the label keeps | required |
 | `fields` | Event field paths, in the order the preimage joins them | required |
@@ -419,6 +419,8 @@ rules:
 | `separator` | Text between the prefix and the truncated digest | `-` |
 | `joiner` | Text the preimage values are joined with | a newline |
 | `preimage_prefix` | Whether, and where, the prefix joins the preimage | `excluded` |
+
+`v0-sha256-12` is reserved for the built-in SHA-256/12 format.
 
 #### The values each key admits
 

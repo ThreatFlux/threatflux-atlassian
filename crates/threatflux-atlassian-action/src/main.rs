@@ -1301,6 +1301,35 @@ mod tests {
     // -- the report -------------------------------------------------------
 
     #[test]
+    fn the_report_refuses_a_candidate_id_from_the_config_or_builtin_ladder() {
+        let mut config = shipped_config();
+        config.rules[0].migration.legacy_labels.push(
+            yaml_serde::from_str(
+                "id: earlier\ndigest: sha1\nhex_chars: 12\nfields: [issue.title]\n",
+            )
+            .unwrap(),
+        );
+        let delivery = event("issues-opened-dependabot");
+
+        for id in ["earlier", "v0-sha256-12"] {
+            let mut args = base_args();
+            args.legacy.push(
+                parse_legacy_spec(&format!("id={id};digest=sha256;hex=16;fields=issue.number"))
+                    .unwrap(),
+            );
+            let error = format!(
+                "{:#}",
+                render_report(&config, &delivery, &args).unwrap_err()
+            );
+            assert!(
+                error.contains("Duplicate legacy label format ID"),
+                "{error}"
+            );
+            assert!(error.contains(id), "{error}");
+        }
+    }
+
+    #[test]
     fn the_report_prints_every_label_in_the_ladder() {
         let mut args = base_args();
         args.legacy.push(

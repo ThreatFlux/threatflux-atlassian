@@ -1,4 +1,6 @@
-use crate::rules::dedupe::{rule_label_prefix, LabelDigest, LegacyLabelSpec, PreimagePrefix};
+use crate::rules::dedupe::{
+    rule_label_prefix, LabelDigest, LegacyLabelSpec, PreimagePrefix, BUILT_IN_V0_ID,
+};
 use crate::rules::{is_supported_event_field_path, validate_template, SUPPORTED_EVENT_NAME};
 use anyhow::{Context as _, Result};
 use regex::Regex;
@@ -772,6 +774,12 @@ fn validate_reconciliation(rule: &RuleConfig) -> Result<()> {
             anyhow::bail!(
                 "Rule {} has a migration.legacy_labels entry with a blank id",
                 crate::output::preview(&rule.id)
+            );
+        }
+        if entry.id == BUILT_IN_V0_ID {
+            anyhow::bail!(
+                "Rule {} uses the built-in legacy label format ID {BUILT_IN_V0_ID}",
+                crate::output::preview(&rule.id),
             );
         }
 
@@ -2007,6 +2015,13 @@ mod tests {
             rendered.contains("acme-sha1-12"),
             "the error must name the entry it refused: {rendered}"
         );
+    }
+
+    #[test]
+    fn load_config_reserves_the_builtin_legacy_format_id() {
+        let yaml = config_with_legacy_label("v0-sha256-12", "sha1", "12", "[issue.number]", "");
+        let error = load_config_from_str(&yaml).unwrap_err();
+        assert!(format!("{error:#}").contains("built-in legacy label format ID v0-sha256-12"));
     }
 
     #[test]
