@@ -16,8 +16,8 @@ This independent project is not affiliated with, endorsed by, or sponsored by At
 | `cert_path` | `None` | Uses the transport's normal root store. |
 | `host_policy` | `HostPolicy::AtlassianCloud` | Decides which hosts may receive the credential, and the scheme they may receive it over. The default admits `atlassian.com`, `atlassian.net`, `jira.com`, and subdomains of them, over HTTPS only; an IP literal is refused. |
 | `verify_ssl` | `true` | Certificate verification, and nothing else. It never gates the scheme. |
-| `max_retries` | `3` | Stored in the config; the request path does not consume it. |
-| `retry_delay` | 1 second | Stored in the config; the request path does not consume it. |
+| `max_retries` | `3` | Additional automatic attempts for transient Jira REST read failures. |
+| `retry_delay` | 1 second | Initial backoff before retrying an eligible Jira REST read. |
 | `user_agent` | `atlassian-rust-sdk/<crate-version>` | Sent with direct REST requests. |
 
 `AtlassianConfig::new` and `AtlassianConfig::from_env` parse the base URL but do not check the destination.

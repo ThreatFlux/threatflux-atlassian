@@ -607,18 +607,20 @@ mod tests {
     use serde_json::{json, Value};
     use std::collections::VecDeque;
     use std::future::Future;
+    use std::time::Duration;
     use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
     use threatflux_atlassian_testkit::logs;
 
     const SEARCH: &str = "/rest/api/3/search/jql";
 
-    /// A client pointed at a loopback mock.
+    /// Expose each response to the cursor so its termination behavior can be tested directly.
     fn client_for(mock: &JiraMock) -> AtlassianClient {
         let config = AtlassianConfig::builder()
             .base_url(mock.uri())
             .username("test@example.com")
             .api_token("test-token")
             .host_policy(HostPolicy::Loopback)
+            .retries(0, Duration::ZERO)
             .build()
             .expect("a loopback config builds");
         AtlassianClient::new(config).expect("a client builds")

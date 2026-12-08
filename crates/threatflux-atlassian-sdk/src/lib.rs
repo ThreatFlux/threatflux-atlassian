@@ -46,9 +46,9 @@
 //! ## Configuration and transport
 //!
 //! [`AtlassianConfig`] defaults to a 60-second timeout, TLS certificate verification,
-//! three stored retry attempts, and a one-second stored retry delay. The retry values
-//! are not executed automatically; callers own backoff and write
-//! idempotency. A custom PEM or DER root certificate can be added with
+//! and up to three automatic retries for transient Jira REST read failures with
+//! a one-second initial backoff. Callers own write reconciliation and idempotency.
+//! A custom PEM or DER root certificate can be added with
 //! [`AtlassianConfig::with_cert_path`].
 //!
 //! The reqwest client uses rustls and disables system proxy discovery. Proxy

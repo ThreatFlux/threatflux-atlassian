@@ -537,7 +537,7 @@ mod tests {
         });
 
         assert!(result.is_ok());
-        assert!(log.contains("Safe"), "log was: {log}");
+        assert!(log.contains("(ReadOnly)"), "log was: {log}");
         assert!(!log.contains("UnsafeWrite"), "log was: {log}");
     }
 
