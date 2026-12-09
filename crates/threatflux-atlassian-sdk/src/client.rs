@@ -8,6 +8,7 @@ use crate::error::{
     map_error_response, AtlassianError, DiagnosticsPolicy, FailureContext, FailureShape, Result,
 };
 use crate::jql::JqlBuilder;
+use crate::retry::read_retry_delay;
 use crate::secret::zeroize_string;
 use crate::types::{
     CreateIssueRequest, IssueSearchResult, IssueTransition, IssueTransitionsResponse, JiraField,
@@ -55,11 +56,12 @@ pub(crate) fn preview(value: &str) -> String {
 
 /// Whether replaying a request can duplicate a server-side effect.
 ///
-/// Every routed call records one of these so the retry work has a per-operation
-/// input instead of inferring safety from the HTTP method. Nothing branches on it
-/// yet.
+/// Reads can be retried automatically. All writes need operation-specific
+/// reconciliation, including writes that set a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Idempotency {
+    /// Read-only requests using POST, such as enhanced JQL search.
+    ReadOnly,
     /// Reads, and writes that set a value rather than append one: a replay
     /// converges on the same server state.
     Safe,
@@ -299,6 +301,8 @@ impl Transport {
     /// Send an authenticated request and map a failure response onto an error.
     pub(crate) async fn send(&self, request: TransportRequest<'_>) -> Result<Response> {
         let url = self.build_url(request.segments)?;
+        let retry_read =
+            request.method == Method::GET || request.idempotency() == Idempotency::ReadOnly;
 
         debug!(
             "Making {} request to: {} ({:?})",
@@ -329,7 +333,27 @@ impl Transport {
                 .multipart(*form),
         };
 
-        self.ensure_success(builder.send().await?).await
+        if !retry_read || self.config.max_retries == 0 {
+            return self.ensure_success(builder.send().await?).await;
+        }
+
+        let Some(first_attempt) = builder.try_clone() else {
+            return self.ensure_success(builder.send().await?).await;
+        };
+        let mut result = first_attempt.send().await;
+        for retry in 0..self.config.max_retries {
+            let Some(delay) = read_retry_delay(&result, self.config.retry_delay, retry) else {
+                break;
+            };
+            let Some(attempt) = builder.try_clone() else {
+                break;
+            };
+            debug!(retry = retry + 1, ?delay, "Retrying a Jira read");
+            tokio::time::sleep(delay).await;
+            result = attempt.send().await;
+        }
+
+        self.ensure_success(result?).await
     }
 }
 

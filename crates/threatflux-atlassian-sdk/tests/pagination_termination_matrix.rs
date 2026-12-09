@@ -34,6 +34,8 @@
 //! 5. A cap is a refusal, not a shorter answer.
 //! 6. An expired page token ends the iteration and is never resumed.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use threatflux_atlassian_sdk::search::{
     SearchCursor, SearchIssue, SearchLimits, SearchRequest, TerminationReason,
@@ -51,6 +53,7 @@ fn client_for(mock: &JiraMock) -> AtlassianClient {
         .username("test@example.com")
         .api_token("test-token")
         .host_policy(HostPolicy::Loopback)
+        .retries(0, Duration::ZERO)
         .build()
         .expect("a loopback configuration builds");
     AtlassianClient::new(config).expect("a client builds")

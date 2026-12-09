@@ -31,6 +31,7 @@ base64 = { workspace = true }
 dotenvy = { workspace = true, optional = true }
 # Keep FluxEncrypt and its RSA dependencies behind the encrypted-env feature.
 fluxencrypt = { workspace = true, optional = true }
+httpdate = { workspace = true }
 jiff = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }
