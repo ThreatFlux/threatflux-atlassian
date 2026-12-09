@@ -48,7 +48,7 @@ The CLI uses environment-based config by default (with optional CLI overrides):
 | `JIRA_TIMEOUT`     | HTTP timeout in seconds (default: `60`)                      |
 | `JIRA_HOST_POLICY` | `atlassian-cloud` (default) or `allowlist:<host>[,<host>]`   |
 | `JIRA_VERIFY_SSL`  | Read only so a value meaning *disabled* is a hard error     |
-| `JIRA_MAX_RETRIES` | Stored count (default: `3`); no automatic retries occur     |
+| `JIRA_MAX_RETRIES` | Maximum automatic retries for transient Jira REST read failures (default: `3`)     |
 
 Adding a trust root is a flag, not a variable: `JIRA_CERT_PATH` is no longer read, because an extra root can vouch for
 whatever host the same environment chose with `JIRA_URL`. Pass `--cert-path <PATH>` instead — a command line is an

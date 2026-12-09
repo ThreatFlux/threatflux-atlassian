@@ -106,7 +106,7 @@ Other direct Jira operations remain the supported path in this workspace.
 | `JIRA_TIMEOUT` | `60` seconds | Whole-request timeout. Invalid values return a configuration error. |
 | `JIRA_HOST_POLICY` | `atlassian-cloud` | Where the credential may be sent: `atlassian-cloud`, or `allowlist:<host>[,<host>]` for Data Center. The `loopback` token is refused. |
 | `JIRA_VERIFY_SSL` | `true` | Read only in order to refuse a downgrade: a value meaning *disabled* (`false`, `0`, `no`, `off`) is a hard configuration error. |
-| `JIRA_MAX_RETRIES` | `3` | Stored in configuration, but the client does **not** automatically retry requests. |
+| `JIRA_MAX_RETRIES` | `3` | Maximum automatic retries for transient Jira REST read failures. Use `0` to disable. |
 <!-- END ENV_VARS -->
 
 Neither the transport scheme requirement nor certificate verification is relaxable from the environment:

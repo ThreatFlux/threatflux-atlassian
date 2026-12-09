@@ -393,7 +393,7 @@ pub struct AtlassianConfig {
     /// performs no TLS at all on such a URL, so relaxing it there never did
     /// anything.
     pub verify_ssl: bool,
-    /// Maximum number of retry attempts for failed requests
+    /// Maximum additional attempts for transient Jira REST read failures
     pub max_retries: u32,
     /// Base delay between retries (exponential backoff)
     pub retry_delay: Duration,
@@ -462,7 +462,7 @@ impl AtlassianConfig {
     ///   meaning disabled is a hard error, because neither the transport scheme
     ///   requirement nor certificate verification may be relaxed from the
     ///   environment.
-    /// * `JIRA_MAX_RETRIES` - Maximum retry attempts (optional, default: 3)
+    /// * `JIRA_MAX_RETRIES` - Maximum additional attempts for transient Jira REST reads (optional, default: 3)
     ///
     /// There is deliberately **no** `JIRA_CERT_PATH`. An extra trust anchor can
     /// sign a certificate the system roots would have rejected, so installing

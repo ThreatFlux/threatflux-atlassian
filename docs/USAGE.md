@@ -39,7 +39,7 @@ Optional environment variables:
 - `JIRA_TIMEOUT` (60 seconds by default)
 - `JIRA_HOST_POLICY` (`atlassian-cloud` by default; `allowlist:<host>[,<host>]` for Data Center; `loopback` is refused)
 - `JIRA_VERIFY_SSL` (`true`; only values meaning *enabled* are accepted, and one meaning *disabled* is a hard error)
-- `JIRA_MAX_RETRIES` (stored as `3` by default, but no automatic retries occur)
+- `JIRA_MAX_RETRIES` (defaults to `3` automatic retries for transient Jira REST read failures; use `0` to disable)
 <!-- END ENV_VARS -->
 
 `JIRA_VERIFY_SSL` covers certificate verification only and never the scheme. HTTPS is required whatever it is set to;
