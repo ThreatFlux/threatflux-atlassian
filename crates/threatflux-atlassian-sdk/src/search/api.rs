@@ -13,7 +13,7 @@
 //!   the one request field that forces index consistency is unreachable from a
 //!   GET.
 //!
-//! Both are tagged [`Idempotency::Safe`] regardless: the method is POST but the
+//! Both are tagged [`Idempotency::ReadOnly`] regardless: the method is POST but the
 //! effect is a read, and a replayed search converges on the same server state.
 //! Tagging them by HTTP method instead would tell the retry work that a search
 //! must not be replayed, which is exactly backwards.
@@ -211,7 +211,8 @@ impl AtlassianClient {
         let response = self
             .transport()
             .send(
-                TransportRequest::new(Method::POST, COUNT_SEGMENTS, Idempotency::Safe).json(&body),
+                TransportRequest::new(Method::POST, COUNT_SEGMENTS, Idempotency::ReadOnly)
+                    .json(&body),
             )
             .await?;
 
@@ -330,7 +331,8 @@ impl AtlassianClient {
         let body = serde_json::to_value(request)?;
         self.transport()
             .send(
-                TransportRequest::new(Method::POST, SEARCH_SEGMENTS, Idempotency::Safe).json(&body),
+                TransportRequest::new(Method::POST, SEARCH_SEGMENTS, Idempotency::ReadOnly)
+                    .json(&body),
             )
             .await
     }
@@ -535,7 +537,7 @@ mod tests {
         });
 
         assert!(result.is_ok());
-        assert!(log.contains("Safe"), "log was: {log}");
+        assert!(log.contains("(ReadOnly)"), "log was: {log}");
         assert!(!log.contains("UnsafeWrite"), "log was: {log}");
     }
 

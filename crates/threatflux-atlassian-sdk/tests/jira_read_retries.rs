@@ -1,0 +1,105 @@
+//! Request-journal tests for read retries and the write boundary.
+
+use std::time::Duration;
+
+use serde_json::json;
+use threatflux_atlassian_sdk::search::{SearchIssue, SearchRequest};
+use threatflux_atlassian_sdk::v3::IssuePropertyKey;
+use threatflux_atlassian_sdk::{AtlassianClient, AtlassianConfig, AtlassianError, HostPolicy};
+use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+fn client(mock: &JiraMock, retries: u32) -> AtlassianClient {
+    let config = AtlassianConfig::builder()
+        .base_url(mock.uri())
+        .username("test@example.com")
+        .api_token("inert-test-token")
+        .host_policy(HostPolicy::Loopback)
+        .retries(retries, Duration::ZERO)
+        .build()
+        .unwrap();
+    AtlassianClient::new(config).unwrap()
+}
+
+#[tokio::test]
+async fn enhanced_search_replays_the_same_read_after_throttling_and_transient_failure() {
+    let mock = JiraMock::start().await;
+    mock.script(
+        "POST",
+        "/rest/api/3/search/jql",
+        vec![
+            Step::status(429).header("Retry-After", "0"),
+            Step::status(503),
+            Step::json(200, &json!({"issues": [], "isLast": true})),
+        ],
+    )
+    .await;
+
+    let request = SearchRequest::new("project = TEST");
+    let page = client(&mock, 2).search_jql(&request).await.unwrap();
+    assert_eq!(page.issues, [] as [SearchIssue; 0]);
+    let journal = mock.journal().await;
+    assert_eq!(journal.len(), 3);
+    assert!(journal.iter().all(|entry| entry.body == journal[0].body));
+}
+
+#[tokio::test]
+async fn a_read_returns_the_last_failure_after_its_retry_budget() {
+    let mock = JiraMock::start().await;
+    mock.script(
+        "GET",
+        "/rest/api/2/issue/TEST-1",
+        vec![Step::status(502), Step::status(504)],
+    )
+    .await;
+
+    let error = client(&mock, 1).get_issue("TEST-1").await.unwrap_err();
+    assert!(matches!(
+        error,
+        AtlassianError::JiraApi {
+            code: Some(504),
+            ..
+        }
+    ));
+    assert_eq!(mock.journal().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_read_with_a_long_server_delay_surfaces_the_original_response() {
+    let mock = JiraMock::start().await;
+    mock.stub(
+        "GET",
+        "/rest/api/2/issue/TEST-1",
+        Step::status(429).header("Retry-After", "61"),
+    )
+    .await;
+
+    let error = client(&mock, 3).get_issue("TEST-1").await.unwrap_err();
+    assert!(matches!(error, AtlassianError::RateLimit { .. }));
+    assert_eq!(mock.journal().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_property_write_is_never_replayed_by_the_read_policy() {
+    let mock = JiraMock::start().await;
+    mock.stub(
+        "PUT",
+        "/rest/api/3/issue/TEST-1/properties/example",
+        Step::status(503).header("Retry-After", "0"),
+    )
+    .await;
+
+    let property = IssuePropertyKey::new("example").unwrap();
+    let error = client(&mock, 3)
+        .v3()
+        .set_property("TEST-1", &property, &json!({"state": "inert"}))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AtlassianError::JiraApi {
+            code: Some(503),
+            ..
+        }
+    ));
+    assert_eq!(mock.journal().await.len(), 1);
+}

@@ -37,6 +37,7 @@ fluxencrypt = "0.8.5"
 # wire format rather than a formatting detail; a shared, lowercase-only encoder
 # is one fewer place for a `{:02X}` to silently move a label.
 hex = "0.4.3"
+httpdate = "1.0.3"
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 rand = "0.10.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "multipart", "query", "rustls"] }
@@ -55,7 +56,7 @@ serial_test = "4.0.1"
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["fs", "macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1.54.1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-test = "0.4.6"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }
