@@ -81,17 +81,27 @@ pub async fn run_from_env() -> Result<ActionOutcome> {
     let event_payload = fs::read_to_string(event_path)?;
     let event = github::load_issue_event_from_str(event_name, &event_payload)?;
 
+    let mut selected: Option<(&config::RuleConfig, rules::RuleMatch)> = None;
     for rule in &config.rules {
         let Some(rule_match) = rules::evaluate_rule(rule, &event)? else {
             continue;
         };
-
-        let outcome = execute_rule(rule, &event, &rule_match, action_env.dry_run).await?;
-        write_outputs(&outcome)?;
-        return Ok(outcome);
+        if let Some((previous, _)) = &selected {
+            anyhow::bail!(
+                "The delivery matches more than one Jira routing rule ({} and {}); configure disjoint rules",
+                output::preview(&previous.id),
+                output::preview(&rule.id),
+            );
+        }
+        selected = Some((rule, rule_match));
     }
 
-    let outcome = ActionOutcome::default();
+    let outcome = match selected {
+        Some((rule, rule_match)) => {
+            execute_rule(rule, &event, &rule_match, action_env.dry_run).await?
+        }
+        None => ActionOutcome::default(),
+    };
     write_outputs(&outcome)?;
     Ok(outcome)
 }
@@ -503,6 +513,39 @@ mod tests {
             error.to_string().contains("Missing Jira base URL"),
             "unexpected error: {error}"
         );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn run_from_env_refuses_an_ambiguous_delivery_before_jira_or_outputs() {
+        let temp_root = unique_temp_dir("threatflux-atlassian-action");
+        fs::create_dir_all(&temp_root).unwrap();
+        let config_path = temp_root.join("jira-automation.yml");
+        let event_path = temp_root.join("event.json");
+        let output_path = temp_root.join("github-output.txt");
+
+        write_standard_config(&config_path);
+        write_matching_event(&event_path, "Severity: high\nPackage: foo");
+        let mut config =
+            crate::config::load_config_from_str(&fs::read_to_string(&config_path).unwrap())
+                .unwrap();
+        let mut overlapping = config.rules[0].clone();
+        overlapping.id = "overlapping-rule".to_string();
+        config.rules.push(overlapping);
+        fs::write(&config_path, yaml_serde::to_string(&config).unwrap()).unwrap();
+
+        clear_test_jira_hook();
+        let mut guard = EnvGuard::new();
+        set_runner_inputs(&mut guard, &config_path, &event_path, &output_path, "false");
+        let message = run_from_env().await.unwrap_err().to_string();
+
+        assert!(
+            message.contains("matches more than one Jira routing rule"),
+            "{message}"
+        );
+        assert!(message.contains("dependabot-high-issues"), "{message}");
+        assert!(message.contains("overlapping-rule"), "{message}");
+        assert!(!output_path.exists());
     }
 
     #[tokio::test]
