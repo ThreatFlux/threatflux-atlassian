@@ -46,9 +46,74 @@ use threatflux_atlassian_sdk::adf::{
     text_to_adf_bounded, AdfBlock, AdfDocument, AdfInline, AdfLimits, RichText, TRUNCATION_MARKER,
 };
 use threatflux_atlassian_sdk::jql::JqlBuilder;
+use threatflux_atlassian_sdk::search::SearchRequest;
 use threatflux_atlassian_sdk::v3::{
     V3CreateIssueFields, V3CreateIssueRequest, V3NamedRef, V3ProjectRef, V3User,
 };
+use threatflux_atlassian_sdk::{AtlassianClient, AtlassianError};
+
+#[derive(Debug)]
+pub(crate) enum CreateOutcome {
+    Created(String),
+    Recovered(String),
+}
+
+/// Send one create. If the response leaves its outcome uncertain, look for
+/// the exact label that this request writes before returning to the caller.
+pub(crate) async fn create_or_reconcile(
+    client: &AtlassianClient,
+    rule: &RuleConfig,
+    label: &str,
+    request: V3CreateIssueRequest,
+) -> Result<CreateOutcome> {
+    let error = match client.v3().create_issue(request).await {
+        Ok(created) if !created.key.trim().is_empty() => {
+            return Ok(CreateOutcome::Created(created.key));
+        }
+        Ok(_) => AtlassianError::Parse {
+            message: "Jira accepted the create and returned an empty issue key".to_owned(),
+        },
+        Err(error)
+            if matches!(
+                error,
+                AtlassianError::Timeout { .. }
+                    | AtlassianError::Http {
+                        status_code: None | Some(500..=599),
+                        ..
+                    }
+                    | AtlassianError::JiraApi {
+                        code: Some(500..=599),
+                        ..
+                    }
+            ) =>
+        {
+            error
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    let uncertain = anyhow::Error::new(error).context("Jira create outcome is unknown");
+    let Ok(jql) = try_build_dedupe_jql(rule, label) else {
+        return Err(uncertain.context("Could not build the Jira reconciliation lookup"));
+    };
+    let lookup = SearchRequest::new(jql).with_fields(["labels"]);
+    let Ok(rows) = client.search_cursor(&lookup).try_collect().await else {
+        return Err(uncertain.context("Jira reconciliation lookup failed"));
+    };
+
+    let mut matching = rows
+        .iter()
+        .filter(|issue| issue.fields.has_label(label) && !issue.key.trim().is_empty());
+    let Some(first) = matching.next() else {
+        return Err(uncertain.context("Verify the Jira issue before rerunning the delivery"));
+    };
+    if matching.any(|issue| issue.key != first.key) {
+        return Err(uncertain.context("Multiple Jira issues have the exact delivery label"));
+    }
+
+    tracing::info!("Recovered an existing Jira issue after an uncertain create response");
+    Ok(CreateOutcome::Recovered(first.key.clone()))
+}
 
 /// Characters Jira Cloud accepts in an issue `summary`.
 ///
@@ -268,11 +333,12 @@ fn says_nothing(document: &AdfDocument) -> bool {
 
 /// Builds the single-label query the `0.4.x` releases sent.
 ///
-/// **Nothing in the Action sends this query any more.** The reconciliation path
+/// The initial lookup uses the full label ladder. The recovery lookup after an
+/// uncertain create uses this query for the exact label the request wrote. The initial path
 /// goes through [`crate::rules::dedupe::build_lookup_plan`], whose one query
 /// carries every rung of the ladder in a `labels IN (...)` clause; a lookup for
 /// this shape would ask for one label and miss the issues the other rungs exist
-/// to find. What is left here is the historical shape itself: the golden corpus
+/// to find. The single-label lookup retains the historical shape: the golden corpus
 /// in `tests/dedupe_v0_golden.rs` pins the exact text `0.4.x` emitted, and the
 /// character sweep below pins the escaping against the escaper this replaced.
 /// Both are compatibility records, so both need the query that was sent then
