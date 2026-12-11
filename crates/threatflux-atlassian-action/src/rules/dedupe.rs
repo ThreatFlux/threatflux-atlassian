@@ -60,6 +60,7 @@ use crate::output::preview;
 use anyhow::{Context as _, Result};
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
+use std::collections::HashSet;
 use std::fmt;
 use threatflux_atlassian_sdk::jql::{
     quote_text_operand, try_quote_string_literal, JqlBuilder, JqlError,
@@ -71,6 +72,7 @@ use threatflux_atlassian_sdk::search::{SearchIssue, SearchRequest};
 /// Unchanged from the scheme this replaces: a consumer who never set a prefix
 /// keeps the one their existing Jira issues carry.
 pub const DEFAULT_LABEL_PREFIX: &str = "jira-automation";
+pub(crate) const BUILT_IN_V0_ID: &str = "v0-sha256-12";
 
 /// Source-system tag between the prefix and the identity in a canonical label.
 ///
@@ -382,7 +384,7 @@ impl LegacyLabelSpec {
     /// pins it against a golden table and an independent SHA-256 oracle.
     pub fn v0(label_prefix: &str, fields: &[String]) -> Self {
         Self {
-            id: "v0-sha256-12".to_owned(),
+            id: BUILT_IN_V0_ID.to_owned(),
             label_prefix: label_prefix.to_owned(),
             separator: "-".to_owned(),
             digest: LabelDigest::Sha256,
@@ -557,8 +559,7 @@ pub struct LadderLabel {
 
 /// Knobs on [`build_lookup_plan`] beyond what the rule itself carries.
 ///
-/// Both default to off, so a plan built with [`LookupOptions::default`] asks
-/// exactly what today's reconciliation asks plus the auto-registered `v0` rung.
+/// The default asks for the canonical and auto-registered `v0` labels.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LookupOptions {
     /// Legacy rungs, in precedence order, after the auto-registered `v0` rung.
@@ -573,6 +574,21 @@ pub struct LookupOptions {
 }
 
 impl LookupOptions {
+    /// Resolve the additional legacy label formats declared in the rule.
+    pub fn from_rule(rule: &RuleConfig) -> Result<Self> {
+        let prefix = rule_label_prefix(rule);
+        let legacy_labels = rule
+            .migration
+            .legacy_labels
+            .iter()
+            .map(|entry| entry.to_spec(prefix))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            legacy_labels,
+            summary_fallback: None,
+        })
+    }
+
     /// Registers legacy rungs, in precedence order.
     #[must_use]
     pub fn with_legacy_labels<I>(mut self, specs: I) -> Self
@@ -684,7 +700,13 @@ fn build_lookup_plan_inner(
     // reconciling against issues they already have.
     let v0 = LegacyLabelSpec::v0(label_prefix, &rule.jira.dedupe.fields);
     let mut rung = 0;
+    let mut spec_ids = HashSet::new();
     for spec in std::iter::once(&v0).chain(options.legacy_labels.iter()) {
+        anyhow::ensure!(
+            spec_ids.insert(spec.id.as_str()),
+            "Duplicate legacy label format ID {}",
+            preview(&spec.id),
+        );
         let label = spec.label(event)?;
         if labels.iter().any(|entry| entry.label == label) {
             continue;
@@ -1359,7 +1381,8 @@ mod tests {
     fn a_rung_repeating_a_label_already_in_the_ladder_is_not_queried_twice() {
         let rule = shipped_rule();
         let event = parse_event("issues-opened-dependabot");
-        let restated_v0 = LegacyLabelSpec::v0("dependabot-alert", &repo_and_title());
+        let mut restated_v0 = LegacyLabelSpec::v0("dependabot-alert", &repo_and_title());
+        restated_v0.id = "same-label-with-distinct-id".to_owned();
 
         let plain =
             build_lookup_plan(&rule, &event, &LookupOptions::default()).expect("plan should build");

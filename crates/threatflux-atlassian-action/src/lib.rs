@@ -185,12 +185,7 @@ where
     // function returns `Result` and its caller writes the step outputs after
     // it, so an abort here would leave the step with no outputs at all.
     //
-    // `LookupOptions::default` and not something read off the rule, because the
-    // two knobs that would add rungs -- `migration.legacy_labels` and
-    // `migration.summary_fallback` -- are refused at load time until the
-    // reconciliation engine can honour them. Reading them here would be reading
-    // keys no configuration that loads can set.
-    let plan = build_lookup_plan(rule, event, &LookupOptions::default())?;
+    let plan = build_lookup_plan(rule, event, &LookupOptions::from_rule(rule)?)?;
     let rows = search_fn(plan.search_request()).await?;
     let candidates = rank_candidates(&plan, &rows);
 
@@ -1491,6 +1486,30 @@ rules:
         assert!(!created, "no second Jira issue may be minted");
         assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-77"));
         assert!(!outcome.created);
+    }
+
+    #[tokio::test]
+    async fn configured_legacy_labels_are_used_by_the_action_lookup() {
+        let yaml = format!(
+            "{}\n    migration:\n      legacy_labels:\n\
+             \x20       - id: earlier-sha1\n          digest: sha1\n          hex_chars: 12\n\
+             \x20         fields: [issue.number]\n          label_prefix: earlier\n\
+             \x20       - id: earlier-sha256\n          digest: sha256\n          hex_chars: 16\n\
+             \x20         fields: [issue.number]\n          label_prefix: earlier\n",
+            fixtures::action_config("dependabot-high"),
+        );
+        let rule = load_config_from_str(&yaml).unwrap().rules.remove(0);
+        let (_, event) = standard_rule_and_event("Severity: high\nPackage: foo");
+        assert_eq!(event.issue.number, 1);
+
+        // Literal SHA-1/12 and SHA-256/16 expectations for the fixture preimage "1".
+        for label in ["earlier-356a192b7913", "earlier-6b86b273ff34fce1"] {
+            let rows = vec![labelled_row("KAN-77", "10077", &[label])];
+            let (outcome, attempted_create) = reconcile_against(&rule, &event, rows).await;
+            assert!(outcome.deduped, "{label}");
+            assert!(!attempted_create, "{label}");
+            assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-77"));
+        }
     }
 
     #[tokio::test]

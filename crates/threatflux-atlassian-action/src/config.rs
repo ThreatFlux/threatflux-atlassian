@@ -1,4 +1,6 @@
-use crate::rules::dedupe::{rule_label_prefix, LabelDigest, LegacyLabelSpec, PreimagePrefix};
+use crate::rules::dedupe::{
+    rule_label_prefix, LabelDigest, LegacyLabelSpec, PreimagePrefix, BUILT_IN_V0_ID,
+};
 use crate::rules::{is_supported_event_field_path, validate_template, SUPPORTED_EVENT_NAME};
 use anyhow::{Context as _, Result};
 use regex::Regex;
@@ -341,7 +343,6 @@ pub const MILESTONE_GATED_KEYS: &[&str] = &[
     "update.when_resolved",
     "migration.adopt",
     "migration.summary_fallback",
-    "migration.legacy_labels",
 ];
 
 /// Values [`LegacyLabelConfig::digest`] admits.
@@ -732,14 +733,6 @@ fn validate_milestone_gate(rule: &RuleConfig) -> Result<()> {
         ));
     }
 
-    if !rule.migration.legacy_labels.is_empty() {
-        return Err(gated_until_reconciliation_engine(
-            &rule.id,
-            "migration.legacy_labels",
-            &format!("{} entries", rule.migration.legacy_labels.len()),
-        ));
-    }
-
     Ok(())
 }
 
@@ -781,6 +774,12 @@ fn validate_reconciliation(rule: &RuleConfig) -> Result<()> {
             anyhow::bail!(
                 "Rule {} has a migration.legacy_labels entry with a blank id",
                 crate::output::preview(&rule.id)
+            );
+        }
+        if entry.id == BUILT_IN_V0_ID {
+            anyhow::bail!(
+                "Rule {} uses the built-in legacy label format ID {BUILT_IN_V0_ID}",
+                crate::output::preview(&rule.id),
             );
         }
 
@@ -1784,25 +1783,14 @@ mod tests {
             assert_eq!(config.rules[0].jira.dedupe.identity, *value);
         }
 
-        // The legacy-label values are recognised -- the digest and the preimage
-        // position resolve, and the entry builds a usable spec -- and the block
-        // they sit in is then refused as a whole. That the error is the gate's
-        // and not the digest's is what proves the value was recognised.
         for value in SUPPORTED_LEGACY_DIGESTS {
             let yaml = config_with_legacy_label("acme", value, "12", "[repository.full_name]", "");
             assert_eq!(
-                load_schema_from_str(&yaml).rules[0].migration.legacy_labels[0].digest,
+                load_config_from_str(&yaml).unwrap().rules[0]
+                    .migration
+                    .legacy_labels[0]
+                    .digest,
                 *value
-            );
-
-            let Err(error) = load_config_from_str(&yaml) else {
-                panic!("a legacy_labels block is gated and must not load");
-            };
-            let rendered = format!("{error:#}");
-            assert!(
-                rendered.contains("migration.legacy_labels")
-                    && rendered.contains(RECONCILIATION_MILESTONE),
-                "digest {value}: unexpected error: {rendered}"
             );
         }
 
@@ -1810,16 +1798,11 @@ mod tests {
             let yaml =
                 config_with_default_legacy_label(&format!("          preimage_prefix: {value}\n"));
             assert_eq!(
-                load_schema_from_str(&yaml).rules[0].migration.legacy_labels[0].preimage_prefix,
+                load_config_from_str(&yaml).unwrap().rules[0]
+                    .migration
+                    .legacy_labels[0]
+                    .preimage_prefix,
                 *value
-            );
-
-            let Err(error) = load_config_from_str(&yaml) else {
-                panic!("a legacy_labels block is gated and must not load");
-            };
-            assert!(
-                format!("{error:#}").contains(RECONCILIATION_MILESTONE),
-                "preimage_prefix {value}: unexpected error: {error:#}"
             );
         }
     }
@@ -2035,6 +2018,13 @@ mod tests {
     }
 
     #[test]
+    fn load_config_reserves_the_builtin_legacy_format_id() {
+        let yaml = config_with_legacy_label("v0-sha256-12", "sha1", "12", "[issue.number]", "");
+        let error = load_config_from_str(&yaml).unwrap_err();
+        assert!(format!("{error:#}").contains("built-in legacy label format ID v0-sha256-12"));
+    }
+
+    #[test]
     fn load_config_rejects_an_unsupported_preimage_prefix() {
         let yaml = config_with_default_legacy_label("          preimage_prefix: middle\n");
         let error =
@@ -2234,10 +2224,6 @@ mod tests {
                 "migration.summary_fallback",
                 config_with("    migration:\n      summary_fallback: true\n", ""),
             ),
-            (
-                "migration.legacy_labels",
-                config_with_default_legacy_label(""),
-            ),
         ] {
             assert!(
                 MILESTONE_GATED_KEYS.contains(&key),
@@ -2261,7 +2247,7 @@ mod tests {
 
         assert_eq!(
             MILESTONE_GATED_KEYS.len(),
-            5,
+            4,
             "a key was added to the gate list without a case here"
         );
     }
