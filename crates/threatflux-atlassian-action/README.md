@@ -53,7 +53,8 @@ $ threatflux-atlassian-action dedupe-label \
     --legacy 'id=acme-sha1-12;digest=sha1;hex=12;fields=repository.full_name,issue.title;joiner=|;preimage-prefix=first'
 ```
 
-The scheme this Action shipped through `0.4.x` is registered automatically and never has to be declared. Run
+The Action queries the `0.4.x` scheme automatically. Add validated consumer formats under `migration.legacy_labels`.
+The diagnostic command includes those formats before trying any `--legacy` candidates. Run
 `threatflux-atlassian-action dedupe-label --help` for the remaining options (`--event-name`, `--rule`,
 `--summary-fallback`) and the full `--legacy` grammar.
 
