@@ -245,6 +245,9 @@ jobs:
 
 ### Repo config example
 
+Configure rules so each event matches at most one rule. If two rules match the same event, the Action names both
+rules and fails before contacting Jira or writing step outputs. Narrow their event, action, actor, or severity patterns.
+
 Commit a config file such as `.github/threatflux/jira-automation.yml`:
 
 ```yaml
