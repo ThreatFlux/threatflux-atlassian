@@ -244,16 +244,17 @@ struct DedupeLabelArgs {
 impl DedupeLabelArgs {
     /// The lookup options for one rule, with every `--legacy` rung bound to that
     /// rule's own label prefix.
-    fn lookup_options(&self, rule_prefix: &str) -> LookupOptions {
-        let options = LookupOptions::default().with_legacy_labels(
+    fn lookup_options(&self, rule: &RuleConfig) -> Result<LookupOptions> {
+        let rule_prefix = rule_label_prefix(rule);
+        let options = LookupOptions::from_rule(rule)?.with_legacy_labels(
             self.legacy
                 .iter()
                 .map(|request| request.materialize(rule_prefix)),
         );
-        match &self.summary_fallback {
+        Ok(match &self.summary_fallback {
             None => options,
             Some(summary) => options.with_summary_fallback(summary.clone()),
-        }
+        })
     }
 }
 
@@ -728,19 +729,16 @@ fn render_rule(
     arguments: &DedupeLabelArgs,
 ) -> Result<()> {
     let prefix = rule_label_prefix(rule);
-    let options = arguments.lookup_options(prefix);
+    let options = arguments.lookup_options(rule)?;
     let plan = build_lookup_plan(rule, event, &options)?;
 
     // The auto-registered rung is rebuilt here for its *description* only. The
     // labels below all come out of the plan, so nothing in this report can
     // disagree with what the lookup would send.
     let v0 = LegacyLabelSpec::v0(prefix, &rule.jira.dedupe.fields);
-    let declared: Vec<LegacyLabelSpec> = arguments
-        .legacy
-        .iter()
-        .map(|request| request.materialize(prefix))
+    let describable: Vec<&LegacyLabelSpec> = std::iter::once(&v0)
+        .chain(options.legacy_labels.iter())
         .collect();
-    let describable: Vec<&LegacyLabelSpec> = std::iter::once(&v0).chain(declared.iter()).collect();
 
     writeln!(
         report,
@@ -1303,6 +1301,31 @@ mod tests {
     // -- the report -------------------------------------------------------
 
     #[test]
+    fn the_report_refuses_a_candidate_id_that_matches_the_config() {
+        let mut config = shipped_config();
+        config.rules[0].migration.legacy_labels.push(
+            yaml_serde::from_str(
+                "id: earlier\ndigest: sha1\nhex_chars: 12\nfields: [issue.title]\n",
+            )
+            .unwrap(),
+        );
+        let delivery = event("issues-opened-dependabot");
+
+        let mut args = base_args();
+        args.legacy.push(
+            parse_legacy_spec("id=earlier;digest=sha256;hex=16;fields=issue.number").unwrap(),
+        );
+        let error = format!(
+            "{:#}",
+            render_report(&config, &delivery, &args).unwrap_err()
+        );
+        assert!(
+            error.contains("Duplicate legacy label format ID \"earlier\""),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn the_report_prints_every_label_in_the_ladder() {
         let mut args = base_args();
         args.legacy.push(
@@ -1316,12 +1339,8 @@ mod tests {
         let config = shipped_config();
         let delivery = event("issues-opened-dependabot");
         let rule = &config.rules[0];
-        let plan = build_lookup_plan(
-            rule,
-            &delivery,
-            &args.lookup_options(rule_label_prefix(rule)),
-        )
-        .expect("plan should build");
+        let plan = build_lookup_plan(rule, &delivery, &args.lookup_options(rule).unwrap())
+            .expect("plan should build");
 
         let report = report_for(&args);
 
@@ -1384,12 +1403,8 @@ mod tests {
         let config = shipped_config();
         let delivery = event("issues-opened-dependabot");
         let rule = &config.rules[0];
-        let plan = build_lookup_plan(
-            rule,
-            &delivery,
-            &args.lookup_options(rule_label_prefix(rule)),
-        )
-        .expect("plan should build");
+        let plan = build_lookup_plan(rule, &delivery, &args.lookup_options(rule).unwrap())
+            .expect("plan should build");
 
         let report = report_for(&args);
 
@@ -1425,14 +1440,10 @@ mod tests {
         let config = shipped_config();
         let delivery = event("issues-opened-dependabot");
         let rule = &config.rules[0];
-        let query = build_lookup_plan(
-            rule,
-            &delivery,
-            &base_args().lookup_options(rule_label_prefix(rule)),
-        )
-        .expect("plan should build")
-        .jql()
-        .to_owned();
+        let query = build_lookup_plan(rule, &delivery, &base_args().lookup_options(rule).unwrap())
+            .expect("plan should build")
+            .jql()
+            .to_owned();
         for line in report.lines().filter(|line| line.trim() != query) {
             assert!(
                 line.chars().count() <= 100,
