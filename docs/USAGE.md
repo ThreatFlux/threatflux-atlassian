@@ -196,6 +196,10 @@ Its deduplication step runs on enhanced search: it builds a `SearchRequest` and 
 `POST /rest/api/3/search/jql`, so it no longer touches the legacy `/rest/api/2/search` route or inherits that
 endpoint's removal risk. Issue creation goes through `client.v3()` against the supported direct issue endpoint.
 
+If a create response leaves the outcome unknown, the Action searches for the exact label written by that request.
+It reports a single matching issue as deduplicated. If the lookup fails, finds multiple matches, or the issue is
+not yet visible in Jira's index, the Action fails and preserves the original error for investigation before retry.
+
 ### Required GitHub variables and secrets
 
 - `vars.JIRA_BASE_URL`

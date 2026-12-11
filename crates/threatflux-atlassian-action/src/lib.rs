@@ -6,6 +6,7 @@ pub mod output;
 pub mod rules;
 
 use crate::env::{resolve_env_alias, ActionEnv};
+use crate::jira::CreateOutcome;
 use crate::output::{preview_path, OutputError, OutputWriter};
 use crate::rules::dedupe::{build_lookup_plan, rank_candidates, LadderTier, LookupOptions};
 use anyhow::Result;
@@ -158,7 +159,7 @@ where
     SearchFn: FnOnce(SearchRequest) -> SearchFut,
     SearchFut: Future<Output = Result<Vec<SearchIssue>>>,
     CreateFn: FnOnce(threatflux_atlassian_sdk::v3::V3CreateIssueRequest) -> CreateFut,
-    CreateFut: Future<Output = Result<String>>,
+    CreateFut: Future<Output = Result<CreateOutcome>>,
 {
     let mut outcome = ActionOutcome {
         matched_rule_id: Some(rule_match.rule_id.clone()),
@@ -204,8 +205,17 @@ where
     }
 
     let request = jira::build_create_issue_request(rule, event, rule_match)?;
-    outcome.created = true;
-    outcome.jira_issue_key = Some(create_fn(request).await?);
+    let key = match create_fn(request).await? {
+        CreateOutcome::Created(key) => {
+            outcome.created = true;
+            key
+        }
+        CreateOutcome::Recovered(key) => {
+            outcome.deduped = true;
+            key
+        }
+    };
+    outcome.jira_issue_key = Some(key);
     Ok(outcome)
 }
 
@@ -236,7 +246,11 @@ async fn execute_rule(
             event,
             rule_match,
             |_request| async move { search_result.map_err(anyhow::Error::msg) },
-            |_request| async move { create_result.map_err(anyhow::Error::msg) },
+            |_request| async move {
+                create_result
+                    .map(CreateOutcome::Created)
+                    .map_err(anyhow::Error::msg)
+            },
         )
         .await;
     }
@@ -263,13 +277,7 @@ async fn execute_rule(
         // absent one. The ladder is one query, so the normal case is still the
         // single round trip it was.
         |request| async move { Ok(client_ref.search_cursor(&request).try_collect().await?) },
-        // v3, so the description goes out as ADF rather than as the plain
-        // string the frozen v2 `CreateIssueFields` can carry. The v3 create is
-        // also one round trip by construction -- it answers with the key and
-        // never reads the issue back -- so no second call can return an error
-        // for an issue Jira already has, past the point of no return and before
-        // `write_outputs` publishes the key.
-        |request| async move { Ok(client_ref.v3().create_issue(request).await?.key) },
+        |request| jira::create_or_reconcile(client_ref, rule, &rule_match.dedupe_label, request),
     )
     .await
 }
@@ -976,6 +984,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_uncertain_create_searches_for_the_written_label_without_replaying_the_write() {
+        use threatflux_atlassian_sdk::{AtlassianClient, AtlassianConfig};
+
+        let (rule, event) = standard_rule_and_event("Severity: high\nPackage: foo");
+        let matched = evaluate_rule(&rule, &event).unwrap().unwrap();
+        for (status, matching_row) in [(503, true), (503, false), (400, false)] {
+            let mock = JiraMock::start().await;
+            let matching_label = if matching_row {
+                matched.dedupe_label.as_str()
+            } else {
+                "unrelated"
+            };
+            mock.script(
+                "POST",
+                SEARCH_ENDPOINT,
+                vec![
+                    Step::json(200, &json!({"issues": [], "isLast": true})),
+                    Step::json(200, &json!({
+                        "issues": [{"id": "10077", "key": "KAN-77", "fields": {"labels": [matching_label]}}],
+                        "isLast": true,
+                    })),
+                ],
+            ).await;
+            mock.stub("POST", CREATE_ENDPOINT, Step::status(status))
+                .await;
+            let client = AtlassianClient::new(
+                AtlassianConfig::builder()
+                    .base_url(mock.uri())
+                    .username("action@example.com")
+                    .api_token("inert-test-token")
+                    .host_policy(HostPolicy::Loopback)
+                    .build()
+                    .unwrap(),
+            )
+            .unwrap();
+            let client = &client;
+
+            let result = finalize_action(
+                &rule,
+                &event,
+                &matched,
+                |request| async move { Ok(client.search_cursor(&request).try_collect().await?) },
+                |request| {
+                    crate::jira::create_or_reconcile(client, &rule, &matched.dedupe_label, request)
+                },
+            )
+            .await;
+            if matching_row {
+                let outcome = result.unwrap();
+                assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-77"));
+                assert!(outcome.deduped);
+                assert!(!outcome.created);
+            } else {
+                let error = format!("{:#}", result.unwrap_err());
+                assert_eq!(
+                    error.contains("Jira create outcome is unknown"),
+                    status == 503
+                );
+            }
+
+            mock.assert_call_count("POST", CREATE_ENDPOINT, 1).await;
+            let searches: Vec<_> = mock
+                .journal()
+                .await
+                .into_iter()
+                .filter(|call| call.method == "POST" && call.path == SEARCH_ENDPOINT)
+                .collect();
+            assert_eq!(searches.len(), if status == 503 { 2 } else { 1 });
+            if let Some(probe) = searches.get(1) {
+                let jql = crate::jira::try_build_dedupe_jql(&rule, &matched.dedupe_label).unwrap();
+                assert_eq!(probe.body_json().unwrap()["jql"], jql);
+            }
+        }
+    }
+
+    #[tokio::test]
     #[serial]
     async fn run_from_env_dedupes_at_the_wire_on_the_ladder_query_it_planned() {
         // The other half of the ladder's proof. Everything else asserts the
@@ -1374,7 +1458,7 @@ rules:
             },
             |_request| {
                 created.set(true);
-                async { Ok("KAN-1".to_string()) }
+                async { Ok(crate::jira::CreateOutcome::Created("KAN-1".to_string())) }
             },
         )
         .await
@@ -1418,7 +1502,11 @@ rules:
             },
             |_request| {
                 created.store(true, Ordering::SeqCst);
-                async { Ok("KAN-DUPLICATE".to_string()) }
+                async {
+                    Ok(crate::jira::CreateOutcome::Created(
+                        "KAN-DUPLICATE".to_string(),
+                    ))
+                }
             },
         )
         .await
