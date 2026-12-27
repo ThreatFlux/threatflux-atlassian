@@ -621,9 +621,9 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fluxencrypt"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10292f9bbbdf6f01c1e8cd875fe8d668af53f8b77dd3706ae2542acc5592b435"
+checksum = "4a75280837140480dd20aae1d535a6534af5e3d200a7c821ef7106711b251b40"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
