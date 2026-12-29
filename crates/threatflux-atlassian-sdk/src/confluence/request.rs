@@ -1533,3 +1533,266 @@ impl TitleOptions {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    fn wire(request: &impl Serialize) -> Value {
+        serde_json::to_value(request).unwrap()
+    }
+
+    fn body() -> BodyInput {
+        BodyInput::storage("<p>Hi</p>")
+    }
+
+    #[test]
+    fn a_page_sends_its_members_and_its_options_apart() {
+        let page = CreatePage::new("1")
+            .with_status("draft")
+            .with_title("Plan")
+            .with_parent_id("2")
+            .with_body(body())
+            .with_subtype("live")
+            .with_embedded(true)
+            .with_private(false)
+            .with_root_level(true);
+        assert_eq!(
+            wire(&page),
+            json!({
+                "spaceId": "1", "status": "draft", "title": "Plan", "parentId": "2",
+                "body": {"representation": "storage", "value": "<p>Hi</p>"},
+                "subtype": "live",
+            })
+        );
+        assert_eq!(
+            page.pairs(),
+            [
+                ("embedded", "true".to_string()),
+                ("private", "false".to_string()),
+                ("root-level", "true".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_update_can_move_the_page_and_change_its_owner() {
+        let update = UpdatePage::new("Plan", body(), VersionInput::new(3).with_message("moved"))
+            .with_status("draft")
+            .with_space_id("1")
+            .with_parent_id("2")
+            .with_owner_id("ada");
+        assert_eq!(
+            wire(&update),
+            json!({
+                "status": "draft", "title": "Plan", "spaceId": "1", "parentId": "2",
+                "ownerId": "ada",
+                "body": {"representation": "storage", "value": "<p>Hi</p>"},
+                "version": {"number": 3, "message": "moved"},
+            })
+        );
+    }
+
+    #[test]
+    fn blog_posts_send_their_date_in_the_body_and_privacy_in_the_query() {
+        let post = CreateBlogPost::new("1")
+            .with_status("draft")
+            .with_title("News")
+            .with_body(body())
+            .with_created_at("2026-01-02T03:04:05Z")
+            .with_private(true);
+        assert_eq!(
+            wire(&post),
+            json!({
+                "spaceId": "1", "status": "draft", "title": "News",
+                "body": {"representation": "storage", "value": "<p>Hi</p>"},
+                "createdAt": "2026-01-02T03:04:05Z",
+            })
+        );
+        assert_eq!(post.pairs(), [("private", "true".to_string())]);
+
+        let update = UpdateBlogPost::new("News", body(), VersionInput::new(2))
+            .with_status("draft")
+            .with_space_id("1")
+            .with_created_at("2026-01-02T03:04:05Z");
+        assert_eq!(
+            wire(&update),
+            json!({
+                "status": "draft", "title": "News", "spaceId": "1",
+                "body": {"representation": "storage", "value": "<p>Hi</p>"},
+                "version": {"number": 2}, "createdAt": "2026-01-02T03:04:05Z",
+            })
+        );
+    }
+
+    #[test]
+    fn custom_content_names_whichever_container_it_was_given() {
+        let create = CreateCustomContent::new("ac:app:note", "Note", body())
+            .with_status("current")
+            .with_space_id("1")
+            .with_page_id("2")
+            .with_blog_post_id("3")
+            .with_custom_content_id("4");
+        let mut expected = json!({
+            "type": "ac:app:note", "title": "Note", "status": "current",
+            "body": {"representation": "storage", "value": "<p>Hi</p>"},
+            "spaceId": "1", "pageId": "2", "blogPostId": "3", "customContentId": "4",
+        });
+        assert_eq!(wire(&create), expected);
+
+        let update = UpdateCustomContent::new("ac:app:note", "Note", body(), VersionInput::new(5))
+            .with_status("draft")
+            .with_space_id("1")
+            .with_page_id("2")
+            .with_blog_post_id("3")
+            .with_custom_content_id("4");
+        expected["status"] = json!("draft");
+        expected["version"] = json!({"number": 5});
+        assert_eq!(wire(&update), expected);
+    }
+
+    #[test]
+    fn tree_items_send_their_place_and_title() {
+        assert_eq!(
+            wire(
+                &CreateFolder::new("1")
+                    .with_title("Docs")
+                    .with_parent_id("2")
+            ),
+            json!({"spaceId": "1", "title": "Docs", "parentId": "2"})
+        );
+
+        let whiteboard = CreateWhiteboard::new("1")
+            .with_title("Ideas")
+            .with_parent_id("2")
+            .with_template_key("2x2-prioritization")
+            .with_locale("en-US")
+            .with_private(true);
+        assert_eq!(
+            wire(&whiteboard),
+            json!({
+                "spaceId": "1", "title": "Ideas", "parentId": "2",
+                "templateKey": "2x2-prioritization", "locale": "en-US",
+            })
+        );
+        assert_eq!(whiteboard.pairs(), [("private", "true".to_string())]);
+
+        let database = CreateDatabase::new("1")
+            .with_title("Assets")
+            .with_parent_id("2")
+            .with_private(true);
+        assert_eq!(
+            wire(&database),
+            json!({"spaceId": "1", "title": "Assets", "parentId": "2"})
+        );
+        assert_eq!(database.pairs(), [("private", "true".to_string())]);
+
+        assert_eq!(
+            wire(
+                &CreateSmartLink::new("1", "https://example.com")
+                    .with_title("Site")
+                    .with_parent_id("2")
+            ),
+            json!({
+                "spaceId": "1", "embedUrl": "https://example.com",
+                "title": "Site", "parentId": "2",
+            })
+        );
+    }
+
+    #[test]
+    fn spaces_and_roles_send_every_member() {
+        let space = CreateSpace::new("Docs")
+            .with_key("DOCS")
+            .with_alias("docs")
+            .with_description(SpaceDescriptionInput::plain("All of it"))
+            .with_role_assignments([
+                RoleAssignmentInput::new(Principal::new("USER", "ada")).with_role_id("role-1")
+            ])
+            .with_copy_space_access_configuration(7)
+            .with_create_private_space(false)
+            .with_template_key("blank");
+        assert_eq!(
+            wire(&space),
+            json!({
+                "name": "Docs", "key": "DOCS", "alias": "docs",
+                "description": {"value": "All of it", "representation": "plain"},
+                "roleAssignments": [{
+                    "principal": {"principalType": "USER", "principalId": "ada"},
+                    "roleId": "role-1",
+                }],
+                "copySpaceAccessConfiguration": 7, "createPrivateSpace": false,
+                "templateKey": "blank",
+            })
+        );
+
+        let role = SpaceRoleInput::new("Reader", "Reads", ["read/space"])
+            .with_anonymous_reassignment_role_id("a")
+            .with_guest_reassignment_role_id("g");
+        assert_eq!(
+            wire(&role),
+            json!({
+                "name": "Reader", "description": "Reads", "spacePermissions": ["read/space"],
+                "anonymousReassignmentRoleId": "a", "guestReassignmentRoleId": "g",
+            })
+        );
+    }
+
+    #[test]
+    fn copies_say_what_goes_along() {
+        let page = CopyPage::new(CopyDestination::ParentPage("9".into()))
+            .with_page_title("Copy")
+            .with_copy_attachments(true)
+            .with_copy_permissions(false)
+            .with_copy_properties(true)
+            .with_copy_labels(false)
+            .with_copy_custom_contents(true);
+        assert_eq!(
+            wire(&page),
+            json!({
+                "destination": {"type": "parent_page", "value": "9"}, "pageTitle": "Copy",
+                "copyAttachments": true, "copyPermissions": false, "copyProperties": true,
+                "copyLabels": false, "copyCustomContents": true,
+            })
+        );
+
+        let tree = CopyPageTree::new("9")
+            .with_title_options(
+                TitleOptions::new()
+                    .with_prefix("Old ")
+                    .with_search("2025")
+                    .with_replace("2026"),
+            )
+            .with_copy_descendants(true)
+            .with_copy_attachments(false)
+            .with_copy_permissions(true)
+            .with_copy_properties(false)
+            .with_copy_labels(true)
+            .with_copy_custom_contents(false);
+        assert_eq!(
+            wire(&tree),
+            json!({
+                "destinationPageId": "9",
+                "titleOptions": {"prefix": "Old ", "search": "2025", "replace": "2026"},
+                "copyDescendants": true, "copyAttachments": false, "copyPermissions": true,
+                "copyProperties": false, "copyLabels": true, "copyCustomContents": false,
+            })
+        );
+    }
+
+    #[test]
+    fn an_inline_comment_update_can_resolve_and_rewrite() {
+        let update = UpdateInlineComment::new(VersionInput::new(2))
+            .with_body(BodyInput::wiki("*done*"))
+            .with_resolved(true);
+        assert_eq!(
+            wire(&update),
+            json!({
+                "version": {"number": 2},
+                "body": {"representation": "wiki", "value": "*done*"}, "resolved": true,
+            })
+        );
+    }
+}

@@ -2868,3 +2868,680 @@ impl ConversionOptions {
         pairs
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent<'a>(pairs: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+        pairs
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn upload_options_sends_each_option_under_its_own_name() {
+        let options = UploadOptions::new()
+            .with_minor_edit(true)
+            .with_comment("comment")
+            .with_status("status");
+        assert_eq!(sent(&options.pairs()), [("status", "status")]);
+    }
+
+    #[test]
+    fn page_query_sends_each_option_under_its_own_name() {
+        let options = PageQuery::new()
+            .with_id(["id1", "id2"])
+            .with_space_id(["space_id1", "space_id2"])
+            .with_status(["status1", "status2"])
+            .with_title("title")
+            .with_subtype("subtype")
+            .with_body_format("body_format")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(9);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("id", "id1,id2"),
+                ("space-id", "space_id1,space_id2"),
+                ("status", "status1"),
+                ("status", "status2"),
+                ("title", "title"),
+                ("subtype", "subtype"),
+                ("body-format", "body_format"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "9")
+            ]
+        );
+    }
+
+    #[test]
+    fn space_page_query_sends_each_option_under_its_own_name() {
+        let options = SpacePageQuery::new()
+            .with_depth("depth")
+            .with_status(["status1", "status2"])
+            .with_title("title")
+            .with_body_format("body_format")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(7);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("depth", "depth"),
+                ("status", "status1"),
+                ("status", "status2"),
+                ("title", "title"),
+                ("body-format", "body_format"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "7")
+            ]
+        );
+    }
+
+    #[test]
+    fn blog_post_query_sends_each_option_under_its_own_name() {
+        let options = BlogPostQuery::new()
+            .with_id(["id1", "id2"])
+            .with_space_id(["space_id1", "space_id2"])
+            .with_status(["status1", "status2"])
+            .with_title("title")
+            .with_body_format("body_format")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(8);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("id", "id1,id2"),
+                ("space-id", "space_id1,space_id2"),
+                ("status", "status1"),
+                ("status", "status2"),
+                ("title", "title"),
+                ("body-format", "body_format"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "8")
+            ]
+        );
+    }
+
+    #[test]
+    fn label_content_query_sends_each_option_under_its_own_name() {
+        let options = LabelContentQuery::new()
+            .with_space_id(["space_id1", "space_id2"])
+            .with_body_format("body_format")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(5);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("space-id", "space_id1,space_id2"),
+                ("body-format", "body_format"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "5")
+            ]
+        );
+    }
+
+    #[test]
+    fn page_options_sends_each_option_under_its_own_name() {
+        let options = PageOptions::new()
+            .with_body_format("body_format")
+            .with_get_draft(true)
+            .with_status(["status1", "status2"])
+            .with_version(4)
+            .with_include_labels(true)
+            .with_include_properties(true)
+            .with_include_operations(true)
+            .with_include_likes(true)
+            .with_include_versions(true)
+            .with_include_version(true)
+            .with_include_favorited_by_current_user_status(true)
+            .with_include_webresources(true)
+            .with_include_collaborators(true);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("body-format", "body_format"),
+                ("get-draft", "true"),
+                ("status", "status1"),
+                ("status", "status2"),
+                ("version", "4"),
+                ("include-labels", "true"),
+                ("include-properties", "true"),
+                ("include-operations", "true"),
+                ("include-likes", "true"),
+                ("include-versions", "true"),
+                ("include-version", "true"),
+                ("include-favorited-by-current-user-status", "true"),
+                ("include-webresources", "true"),
+                ("include-collaborators", "true")
+            ]
+        );
+    }
+
+    #[test]
+    fn custom_content_query_sends_each_option_under_its_own_name() {
+        let options = CustomContentQuery::new()
+            .with_id(["id1", "id2"])
+            .with_space_id(["space_id1", "space_id2"])
+            .with_body_format("body_format")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(6);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("id", "id1,id2"),
+                ("space-id", "space_id1,space_id2"),
+                ("body-format", "body_format"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "6")
+            ]
+        );
+    }
+
+    #[test]
+    fn custom_content_options_sends_each_option_under_its_own_name() {
+        let options = CustomContentOptions::new()
+            .with_body_format("body_format")
+            .with_version(2)
+            .with_include_labels(true)
+            .with_include_properties(true)
+            .with_include_operations(true)
+            .with_include_versions(true)
+            .with_include_version(true)
+            .with_include_collaborators(true);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("body-format", "body_format"),
+                ("version", "2"),
+                ("include-labels", "true"),
+                ("include-properties", "true"),
+                ("include-operations", "true"),
+                ("include-versions", "true"),
+                ("include-version", "true"),
+                ("include-collaborators", "true")
+            ]
+        );
+    }
+
+    #[test]
+    fn tree_item_options_sends_each_option_under_its_own_name() {
+        let options = TreeItemOptions::new()
+            .with_include_collaborators(true)
+            .with_include_direct_children(true)
+            .with_include_operations(true)
+            .with_include_properties(true);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("include-collaborators", "true"),
+                ("include-direct-children", "true"),
+                ("include-operations", "true"),
+                ("include-properties", "true")
+            ]
+        );
+    }
+
+    #[test]
+    fn list_query_sends_each_option_under_its_own_name() {
+        let options = ListQuery::new()
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(3);
+        assert_eq!(
+            sent(&options.pairs()),
+            [("sort", "sort"), ("cursor", "cursor"), ("limit", "3")]
+        );
+    }
+
+    #[test]
+    fn descendant_query_sends_each_option_under_its_own_name() {
+        let options = DescendantQuery::new()
+            .with_depth(1)
+            .with_cursor("cursor")
+            .with_limit(3);
+        assert_eq!(
+            sent(&options.pairs()),
+            [("depth", "1"), ("cursor", "cursor"), ("limit", "3")]
+        );
+    }
+
+    #[test]
+    fn version_query_sends_each_option_under_its_own_name() {
+        let options = VersionQuery::new()
+            .with_body_format("body_format")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(4);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("body-format", "body_format"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "4")
+            ]
+        );
+    }
+
+    #[test]
+    fn property_query_sends_each_option_under_its_own_name() {
+        let options = PropertyQuery::new()
+            .with_key("key")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(4);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("key", "key"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "4")
+            ]
+        );
+    }
+
+    #[test]
+    fn attachment_query_sends_each_option_under_its_own_name() {
+        let options = AttachmentQuery::new()
+            .with_status(["status1", "status2"])
+            .with_media_type("media_type")
+            .with_filename("filename")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(6);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("status", "status1"),
+                ("status", "status2"),
+                ("mediaType", "media_type"),
+                ("filename", "filename"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "6")
+            ]
+        );
+    }
+
+    #[test]
+    fn attachment_options_sends_each_option_under_its_own_name() {
+        let options = AttachmentOptions::new()
+            .with_version(1)
+            .with_include_labels(true)
+            .with_include_properties(true)
+            .with_include_operations(true)
+            .with_include_versions(true)
+            .with_include_version(true)
+            .with_include_collaborators(true);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("version", "1"),
+                ("include-labels", "true"),
+                ("include-properties", "true"),
+                ("include-operations", "true"),
+                ("include-versions", "true"),
+                ("include-version", "true"),
+                ("include-collaborators", "true")
+            ]
+        );
+    }
+
+    #[test]
+    fn thumbnail_options_sends_each_option_under_its_own_name() {
+        let options = ThumbnailOptions::new()
+            .with_version(1)
+            .with_width(2)
+            .with_height(3);
+        assert_eq!(
+            sent(&options.pairs()),
+            [("version", "1"), ("width", "2"), ("height", "3")]
+        );
+    }
+
+    #[test]
+    fn comment_query_sends_each_option_under_its_own_name() {
+        let options = CommentQuery::new()
+            .with_body_format("body_format")
+            .with_status(["status1", "status2"])
+            .with_resolution_status(["resolution_status1", "resolution_status2"])
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(6);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("body-format", "body_format"),
+                ("status", "status1"),
+                ("status", "status2"),
+                ("resolution-status", "resolution_status1"),
+                ("resolution-status", "resolution_status2"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "6")
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_options_sends_each_option_under_its_own_name() {
+        let options = CommentOptions::new()
+            .with_body_format("body_format")
+            .with_version(2)
+            .with_include_properties(true)
+            .with_include_operations(true)
+            .with_include_likes(true)
+            .with_include_versions(true)
+            .with_include_version(true);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("body-format", "body_format"),
+                ("version", "2"),
+                ("include-properties", "true"),
+                ("include-operations", "true"),
+                ("include-likes", "true"),
+                ("include-versions", "true"),
+                ("include-version", "true")
+            ]
+        );
+    }
+
+    #[test]
+    fn label_query_sends_each_option_under_its_own_name() {
+        let options = LabelQuery::new()
+            .with_prefix("prefix")
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(4);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("prefix", "prefix"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "4")
+            ]
+        );
+    }
+
+    #[test]
+    fn all_labels_query_sends_each_option_under_its_own_name() {
+        let options = AllLabelsQuery::new()
+            .with_label_id(["label_id1", "label_id2"])
+            .with_prefix(["prefix1", "prefix2"])
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(5);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("label-id", "label_id1,label_id2"),
+                ("prefix", "prefix1,prefix2"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "5")
+            ]
+        );
+    }
+
+    #[test]
+    fn space_query_sends_each_option_under_its_own_name() {
+        let options = SpaceQuery::new()
+            .with_ids(["ids1", "ids2"])
+            .with_keys(["keys1", "keys2"])
+            .with_space_type("space_type")
+            .with_status("status")
+            .with_labels(["labels1", "labels2"])
+            .with_favorited_by("favorited_by")
+            .with_not_favorited_by("not_favorited_by")
+            .with_description_format("description_format")
+            .with_include_icon(true)
+            .with_sort("sort")
+            .with_cursor("cursor")
+            .with_limit(12);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("ids", "ids1,ids2"),
+                ("keys", "keys1,keys2"),
+                ("type", "space_type"),
+                ("status", "status"),
+                ("labels", "labels1,labels2"),
+                ("favorited-by", "favorited_by"),
+                ("not-favorited-by", "not_favorited_by"),
+                ("description-format", "description_format"),
+                ("include-icon", "true"),
+                ("sort", "sort"),
+                ("cursor", "cursor"),
+                ("limit", "12")
+            ]
+        );
+    }
+
+    #[test]
+    fn space_options_sends_each_option_under_its_own_name() {
+        let options = SpaceOptions::new()
+            .with_description_format("description_format")
+            .with_include_icon(true)
+            .with_include_operations(true)
+            .with_include_properties(true)
+            .with_include_permissions(true)
+            .with_include_role_assignments(true)
+            .with_include_labels(true);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("description-format", "description_format"),
+                ("include-icon", "true"),
+                ("include-operations", "true"),
+                ("include-properties", "true"),
+                ("include-permissions", "true"),
+                ("include-role-assignments", "true"),
+                ("include-labels", "true")
+            ]
+        );
+    }
+
+    #[test]
+    fn space_role_query_sends_each_option_under_its_own_name() {
+        let options = SpaceRoleQuery::new()
+            .with_space_id("space_id")
+            .with_role_type("role_type")
+            .with_principal_id("principal_id")
+            .with_principal_type("principal_type")
+            .with_cursor("cursor")
+            .with_limit(6);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("space-id", "space_id"),
+                ("role-type", "role_type"),
+                ("principal-id", "principal_id"),
+                ("principal-type", "principal_type"),
+                ("cursor", "cursor"),
+                ("limit", "6")
+            ]
+        );
+    }
+
+    #[test]
+    fn role_assignment_query_sends_each_option_under_its_own_name() {
+        let options = RoleAssignmentQuery::new()
+            .with_role_id("role_id")
+            .with_role_type("role_type")
+            .with_principal_id("principal_id")
+            .with_principal_type("principal_type")
+            .with_cursor("cursor")
+            .with_limit(6);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("role-id", "role_id"),
+                ("role-type", "role_type"),
+                ("principal-id", "principal_id"),
+                ("principal-type", "principal_type"),
+                ("cursor", "cursor"),
+                ("limit", "6")
+            ]
+        );
+    }
+
+    #[test]
+    fn content_permission_query_sends_each_option_under_its_own_name() {
+        let options = ContentPermissionQuery::new()
+            .with_operation("operation")
+            .with_principal_type("principal_type")
+            .with_principal_id("principal_id")
+            .with_cursor("cursor")
+            .with_limit(5);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("operation", "operation"),
+                ("principal-type", "principal_type"),
+                ("principal-id", "principal_id"),
+                ("cursor", "cursor"),
+                ("limit", "5")
+            ]
+        );
+    }
+
+    #[test]
+    fn task_query_sends_each_option_under_its_own_name() {
+        let options = TaskQuery::new()
+            .with_body_format("body_format")
+            .with_include_blank_tasks(true)
+            .with_status("status")
+            .with_task_id(["task_id1", "task_id2"])
+            .with_space_id(["space_id1", "space_id2"])
+            .with_page_id(["page_id1", "page_id2"])
+            .with_blogpost_id(["blogpost_id1", "blogpost_id2"])
+            .with_created_by(["created_by1", "created_by2"])
+            .with_assigned_to(["assigned_to1", "assigned_to2"])
+            .with_completed_by(["completed_by1", "completed_by2"])
+            .with_created_at_from(11)
+            .with_created_at_to(12)
+            .with_due_at_from(13)
+            .with_due_at_to(14)
+            .with_completed_at_from(15)
+            .with_completed_at_to(16)
+            .with_cursor("cursor")
+            .with_limit(18);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("body-format", "body_format"),
+                ("include-blank-tasks", "true"),
+                ("status", "status"),
+                ("task-id", "task_id1"),
+                ("task-id", "task_id2"),
+                ("space-id", "space_id1"),
+                ("space-id", "space_id2"),
+                ("page-id", "page_id1"),
+                ("page-id", "page_id2"),
+                ("blogpost-id", "blogpost_id1"),
+                ("blogpost-id", "blogpost_id2"),
+                ("created-by", "created_by1"),
+                ("created-by", "created_by2"),
+                ("assigned-to", "assigned_to1"),
+                ("assigned-to", "assigned_to2"),
+                ("completed-by", "completed_by1"),
+                ("completed-by", "completed_by2"),
+                ("created-at-from", "11"),
+                ("created-at-to", "12"),
+                ("due-at-from", "13"),
+                ("due-at-to", "14"),
+                ("completed-at-from", "15"),
+                ("completed-at-to", "16"),
+                ("cursor", "cursor"),
+                ("limit", "18")
+            ]
+        );
+    }
+
+    #[test]
+    fn content_search_query_sends_each_option_under_its_own_name() {
+        let options = ContentSearchQuery::new()
+            .with_cql_context("cql_context")
+            .with_include_archived_spaces(true)
+            .with_exclude_current_spaces(true)
+            .with_excerpt("excerpt")
+            .with_expand(["expand1", "expand2"])
+            .with_cursor("cursor")
+            .with_limit(7);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("cqlcontext", "cql_context"),
+                ("includeArchivedSpaces", "true"),
+                ("excludeCurrentSpaces", "true"),
+                ("excerpt", "excerpt"),
+                ("expand", "expand1,expand2"),
+                ("cursor", "cursor"),
+                ("limit", "7")
+            ]
+        );
+    }
+
+    #[test]
+    fn user_search_query_sends_each_option_under_its_own_name() {
+        let options = UserSearchQuery::new()
+            .with_expand(["expand1", "expand2"])
+            .with_start(2)
+            .with_limit(3);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("expand", "expand1,expand2"),
+                ("start", "2"),
+                ("limit", "3")
+            ]
+        );
+    }
+
+    #[test]
+    fn long_task_query_sends_each_option_under_its_own_name() {
+        let options = LongTaskQuery::new()
+            .with_key("key")
+            .with_start(2)
+            .with_limit(3);
+        assert_eq!(
+            sent(&options.pairs()),
+            [("key", "key"), ("start", "2"), ("limit", "3")]
+        );
+    }
+
+    #[test]
+    fn conversion_options_sends_each_option_under_its_own_name() {
+        let options = ConversionOptions::new()
+            .with_space_key_context("space_key_context")
+            .with_content_id_context("content_id_context")
+            .with_allow_cache(true)
+            .with_embedded_content_render("embedded_content_render")
+            .with_expand(["expand1", "expand2"]);
+        assert_eq!(
+            sent(&options.pairs()),
+            [
+                ("spaceKeyContext", "space_key_context"),
+                ("contentIdContext", "content_id_context"),
+                ("allowCache", "true"),
+                ("embeddedContentRender", "embedded_content_render"),
+                ("expand", "expand1,expand2")
+            ]
+        );
+    }
+}

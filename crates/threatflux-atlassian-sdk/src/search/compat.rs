@@ -95,6 +95,8 @@ impl AtlassianClient {
     /// - **[`total`](IssueSearchResult::total) is exact only when the window
     ///   reaches the last match.** Otherwise it is Jira's approximate count, which
     ///   takes one more request.
+    ///   `max_results` of 0 from the start asks for that count alone, and fails if the
+    ///   count does.
     /// - **The query needs a restriction.** Jira refuses an unbounded query such as
     ///   `ORDER BY created DESC`, so it is rejected here before it is sent.
     ///
@@ -153,6 +155,11 @@ impl AtlassianClient {
         let window = self.walk_issues(jql, start_at, max_results).await?;
         let total = match window.exact_total {
             Some(total) => total,
+            // An empty window at the start asks for nothing but the count, and no
+            // search ran that could stand in for it.
+            None if window.seen == 0 => {
+                usize::try_from(self.approximate_issue_count(jql).await?).unwrap_or(usize::MAX)
+            }
             // There is at least one more match, or the walk would have reached the
             // end. That floor stands in for a count that fails, because the issues
             // themselves are already here.
@@ -537,6 +544,27 @@ mod tests {
             assert_eq!(result.issues.len(), 2);
             assert_eq!(result.total, 3);
         }
+    }
+
+    #[tokio::test]
+    async fn a_window_of_no_issues_reports_the_count_itself() {
+        let mock = JiraMock::start().await;
+        mock.stub("POST", COUNT, Step::json(200, &json!({"count": 0})))
+            .await;
+        let result = client_for(&mock)
+            .search_issues("project = KAN", 0, 0)
+            .await
+            .expect("the count succeeds");
+        assert_eq!(result.total, 0, "nothing said that there is a match");
+        assert_eq!(result.issues.len(), 0);
+
+        // Nothing was fetched that could stand in for a count that fails.
+        let mock = JiraMock::start().await;
+        mock.stub("POST", COUNT, Step::json(403, &json!({}))).await;
+        client_for(&mock)
+            .search_issues("project = KAN", 0, 0)
+            .await
+            .expect_err("a guessed total would read as an answer");
     }
 
     #[tokio::test]

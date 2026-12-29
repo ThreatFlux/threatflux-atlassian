@@ -160,12 +160,14 @@ impl Principal {
         }
     }
 
-    /// A user, as content permissions name one.
+    /// A user, as content permissions name one. A space role spells the type `USER`, so
+    /// use [`new`](Self::new) there.
     pub fn user(account_id: impl Into<String>) -> Self {
         Self::new("user", account_id)
     }
 
-    /// A group, as content permissions name one.
+    /// A group, as content permissions name one. A space role spells the type `GROUP`, so
+    /// use [`new`](Self::new) there.
     pub fn group(group_id: impl Into<String>) -> Self {
         Self::new("group", group_id)
     }

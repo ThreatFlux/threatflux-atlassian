@@ -1142,3 +1142,82 @@ impl UpdateEpic {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn each_list_sends_its_own_filters() {
+        let owned = |pairs: &[(&'static str, &str)]| {
+            pairs
+                .iter()
+                .map(|(name, value)| (*name, (*value).to_string()))
+                .collect::<Vec<_>>()
+        };
+        let paging = [("startAt", "20"), ("maxResults", "10")];
+        assert_eq!(
+            SprintQuery::new()
+                .with_state(["active", "future"])
+                .with_start_at(20)
+                .with_max_results(10)
+                .pairs(),
+            owned(&[&[("state", "active,future")], &paging[..]].concat())
+        );
+        assert_eq!(
+            EpicQuery::new()
+                .with_done(true)
+                .with_start_at(20)
+                .with_max_results(10)
+                .pairs(),
+            owned(&[&[("done", "true")], &paging[..]].concat())
+        );
+        assert_eq!(
+            VersionQuery::new()
+                .with_released(false)
+                .with_start_at(20)
+                .with_max_results(10)
+                .pairs(),
+            owned(&[&[("released", "false")], &paging[..]].concat())
+        );
+        assert_eq!(
+            OffsetQuery::new()
+                .with_start_at(20)
+                .with_max_results(10)
+                .pairs(),
+            owned(&paging)
+        );
+    }
+
+    #[test]
+    fn a_sprint_or_epic_update_sends_only_what_changes() {
+        let sprint = UpdateSprint::new()
+            .with_name("Sprint 2")
+            .with_goal("ship")
+            .with_state("active")
+            .with_start_date("2026-01-05T09:00:00.000Z")
+            .with_end_date("2026-01-19T09:00:00.000Z");
+        assert_eq!(
+            serde_json::to_value(&sprint).unwrap(),
+            json!({
+                "name": "Sprint 2", "goal": "ship", "state": "active",
+                "startDate": "2026-01-05T09:00:00.000Z",
+                "endDate": "2026-01-19T09:00:00.000Z",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(UpdateSprint::new()).unwrap(),
+            json!({})
+        );
+
+        let epic = UpdateEpic::new()
+            .with_name("Search")
+            .with_summary("New search");
+        assert_eq!(
+            serde_json::to_value(&epic).unwrap(),
+            json!({"name": "Search", "summary": "New search"})
+        );
+    }
+}
