@@ -113,17 +113,45 @@
 //! JQL-searchable for a plain API-token integration, so discovery stays
 //! label-based.
 
+mod bulk;
+mod collaboration;
 mod comment;
+mod issue;
 mod model;
+mod project;
 mod property;
 
+pub use bulk::{
+    BulkProgress, BulkTask, BulkTransitions, RegisteredWebhooks, Webhook, WebhookDetails,
+    WebhookExpiry, WebhookRegistration, WorkflowTransitions, MAX_BULK_ISSUES,
+};
+pub use collaboration::{
+    Attachment, AttachmentSettings, CreatedRemoteLink, LinkIssues, RemoteApplication, RemoteIcon,
+    RemoteLink, RemoteLinkRequest, RemoteObject, RemoteStatus, V3IssueLink, V3LinkType, Votes,
+    Watchers, Worklog, WorklogOptions, WorklogPage, WorklogQuery, WorklogRequest,
+};
 pub use comment::{
     V3AddCommentRequest, V3Comment, V3CommentOrder, V3CommentPage, V3GetCommentsOptions,
+    V3Visibility,
+};
+pub use issue::{
+    ArchiveResult, BulkChangelogs, BulkCreateError, BulkCreated, ChangeItem, Changelog,
+    CreateMetaFields, CreateMetaIssueTypes, EditMeta, EditOptions, ElementErrors, FetchChangelogs,
+    FetchIssues, FetchedIssues, FieldMetadata, FieldSchema, IssueChangelog, IssueFetchError,
+    IssueTypeDetails, Notification, Recipients, TransitionRequest, V3Transition, MAX_BULK_CREATE,
+    MAX_BULK_FETCH,
 };
 pub use model::{
     V3CreateIssueFields, V3CreateIssueRequest, V3CreatedIssue, V3GetIssueOptions, V3Issue,
     V3IssueFields, V3IssueRef, V3NamedRef, V3ProjectRef, V3Status, V3StatusCategory,
     V3UpdateIssueRequest, V3User,
+};
+pub use project::{
+    CreateComponent, CreateProject, CreateVersion, CreatedProject, DeleteVersion, PermissionGrant,
+    PermissionSet, SaveFilter, ServerInfo, UpdateComponent, UpdateProject, UpdateVersion,
+    UserQuery, V3Component, V3ComponentQuery, V3Field, V3FieldQuery, V3Filter, V3FilterQuery,
+    V3Project, V3ProjectQuery, V3Version, V3VersionQuery, VersionIssueCounts,
+    VersionUnresolvedCount,
 };
 pub use property::{
     IssueProperty, IssuePropertyKey, IssuePropertyKeys, IssuePropertyRef, IssuePropertyWrite,

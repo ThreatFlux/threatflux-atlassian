@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tracing::error;
 
+use crate::adf::RichText;
 use crate::client::{Transport, TransportRequest};
 use crate::error::Result;
 
@@ -41,6 +43,52 @@ impl Transport {
         self.send(request).await?;
         Ok(())
     }
+
+    /// Sends a read and returns its body as it arrived.
+    pub(crate) async fn download(&self, request: TransportRequest<'_>) -> Result<Vec<u8>> {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
+        let response = self.send(request.headers(headers)).await?;
+        Ok(response.bytes().await?.to_vec())
+    }
+}
+
+/// Puts `text` into `body` under `member`, in the ADF form v3 takes.
+///
+/// Every typed write of rich text goes through this or through
+/// [`RichText::into_wire`] directly, so none of them can send a document that was
+/// not validated.
+pub fn set_rich_text(body: &mut Value, member: &str, text: Option<&RichText>) -> Result<()> {
+    if let Some(text) = text {
+        body[member] = serde_json::to_value(text.clone().into_wire()?)?;
+    }
+    Ok(())
+}
+
+/// Reads an id that Atlassian writes as text in one reply and a number in another.
+pub fn id_as_text<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Text(String),
+        Number(u64),
+    }
+    Ok(match Id::deserialize(deserializer)? {
+        Id::Text(id) => id,
+        Id::Number(id) => id.to_string(),
+    })
+}
+
+/// The offset after a page of `len` items at `start`, or `None` at the end.
+///
+/// An empty page always ends the list, so a loop over this cannot run forever.
+pub fn next_offset(start: u64, len: usize, total: Option<u64>, last: Option<bool>) -> Option<u64> {
+    let next = start.saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
+    let finished = len == 0 || last.unwrap_or_else(|| total.is_some_and(|total| next >= total));
+    (!finished).then_some(next)
 }
 
 /// Reads `null` as an empty collection.
@@ -86,17 +134,9 @@ pub struct OffsetPage<T> {
 impl<T> OffsetPage<T> {
     /// The offset of the next page, or `None` once there is nothing left to read.
     ///
-    /// An empty page always ends the list, so a loop over this cannot run forever.
     #[must_use]
     pub fn next_start_at(&self) -> Option<u64> {
-        let next = self
-            .start_at
-            .saturating_add(u64::try_from(self.values.len()).unwrap_or(u64::MAX));
-        let finished = self.values.is_empty()
-            || self
-                .is_last
-                .unwrap_or_else(|| self.total.is_some_and(|total| next >= total));
-        (!finished).then_some(next)
+        next_offset(self.start_at, self.values.len(), self.total, self.is_last)
     }
 }
 

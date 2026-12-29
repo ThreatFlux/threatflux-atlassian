@@ -34,6 +34,14 @@ the notes of its GitHub Release.
 
 ### Added
 
+- Much more of Jira's v3 API on `AtlassianClient::v3`:
+  - issues: delete, create and edit screens, bulk create, bulk read, history, archiving, transitions, assignment and
+    notification mail;
+  - collaboration: comment edits, watchers, votes, worklogs, issue links and link types, remote links and attachments;
+  - setup: projects, versions, components, fields, issue types, statuses, priorities, labels, users, permissions and
+    saved filters;
+  - bulk operations with their progress, and webhooks.
+- `V3AddCommentRequest::with_visibility` limits a comment to a group or role.
 - Jira Software through `AtlassianClient::agile`: boards and their configuration, sprints, epics, backlogs, ranking and
   estimates. Lists of issues use the `/rest/software/1.0` routes, because Atlassian turns off the `/rest/agile/1.0` ones
   on 30 January 2027.
