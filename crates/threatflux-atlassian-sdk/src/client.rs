@@ -838,11 +838,11 @@ impl AtlassianClient {
     ///
     /// The returned issue is the one Jira stored, with the fields it derived --
     /// id, status, project -- which the create response does not carry. That
-    /// second round trip can fail on its own, and then this returns an error for
-    /// an issue that exists. The returned error does not carry the key; the key
-    /// is logged at `ERROR` level, which is enough to find the issue by hand but
-    /// not to act on. A caller that needs the key in code uses
-    /// [`create_issue_key`](Self::create_issue_key), which cannot fail that way.
+    /// second round trip can fail on its own, and then this returns
+    /// [`AtlassianError::IssueCreatedUnread`], which carries the key of the issue
+    /// that now exists. Do not retry the create on that error. A caller that only
+    /// needs the key uses [`create_issue_key`](Self::create_issue_key), which
+    /// makes one request.
     ///
     /// # Arguments
     /// * `request` - Issue creation request with all required fields
@@ -876,8 +876,12 @@ impl AtlassianClient {
     pub async fn create_issue(&self, request: CreateIssueRequest) -> Result<JiraIssue> {
         let issue_key = self.create_issue_key(request).await?;
 
-        self.get_issue(&issue_key).await.inspect_err(|error| {
-            error!("Issue {issue_key} was created but could not be read back: {error}");
+        self.get_issue(&issue_key).await.map_err(|cause| {
+            error!("Issue {issue_key} was created but could not be read back: {cause}");
+            AtlassianError::IssueCreatedUnread {
+                issue_key,
+                cause: Box::new(cause),
+            }
         })
     }
 

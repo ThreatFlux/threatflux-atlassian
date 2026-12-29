@@ -501,6 +501,23 @@ pub enum AtlassianError {
         message: String,
     },
 
+    /// An issue was created, and reading it back afterwards failed.
+    ///
+    /// Returned by [`create_issue`](crate::AtlassianClient::create_issue), whose
+    /// answer is the stored issue and which therefore makes a second request once
+    /// the create has succeeded. The issue exists: a retry would make a duplicate,
+    /// so [`is_retryable`](Self::is_retryable) is `false` whatever the cause was.
+    /// Read the issue again by [`issue_key`](Self::IssueCreatedUnread::issue_key)
+    /// instead.
+    #[error("issue {issue_key} was created but could not be read back, so do not create it again: {cause}")]
+    IssueCreatedUnread {
+        /// Key Jira assigned to the created issue.
+        issue_key: String,
+        /// Why the read that followed the create failed.
+        #[source]
+        cause: Box<Self>,
+    },
+
     /// An enhanced-search page token was rejected part-way through an iteration.
     ///
     /// `/search/jql` page tokens are time-limited, so a long walk or a slow

@@ -4,7 +4,7 @@
 //! by the implemented client methods.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
 /// Jira issue representation
@@ -52,11 +52,124 @@ pub struct IssueFields {
     pub labels: Vec<String>,
     /// Components
     pub components: Vec<Component>,
-    /// Parent issue (for subtasks)
+    /// Parent issue, for a subtask or a child of an epic.
+    ///
+    /// Jira nests a *summary* of the parent here rather than the whole issue:
+    /// its id, key, summary, status, priority and issue type, and nothing else.
+    /// The members it does not send read back empty. The one exception is
+    /// [`project.key`](Project::key), which is taken from the parent's own issue
+    /// key. Fetch the parent by its key for anything more.
+    #[serde(default, deserialize_with = "deserialize_parent")]
     pub parent: Option<Box<JiraIssue>>,
     /// Custom fields (using `HashMap` for flexibility)
     #[serde(flatten)]
     pub custom_fields: HashMap<String, serde_json::Value>,
+}
+
+/// The parent issue as Jira nests it inside a child's `fields`.
+///
+/// Every member is optional because the object is a summary: a parent carries no
+/// `project`, `labels` or `components`, which [`IssueFields`] requires of an issue
+/// read in its own right.
+#[derive(Deserialize)]
+struct NestedParent {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    fields: NestedParentFields,
+    #[serde(rename = "self")]
+    self_url: Option<String>,
+}
+
+/// The `fields` of a [`NestedParent`].
+#[derive(Default, Deserialize)]
+struct NestedParentFields {
+    summary: Option<String>,
+    description: Option<String>,
+    #[serde(rename = "issuetype")]
+    issue_type: Option<IssueType>,
+    status: Option<IssueStatus>,
+    priority: Option<IssuePriority>,
+    assignee: Option<JiraUser>,
+    reporter: Option<JiraUser>,
+    project: Option<Project>,
+    created: Option<String>,
+    updated: Option<String>,
+    #[serde(rename = "resolutiondate")]
+    resolution_date: Option<String>,
+    labels: Option<Vec<String>>,
+    components: Option<Vec<Component>>,
+    #[serde(default, deserialize_with = "deserialize_parent")]
+    parent: Option<Box<JiraIssue>>,
+    #[serde(flatten)]
+    custom_fields: HashMap<String, serde_json::Value>,
+}
+
+impl From<NestedParent> for JiraIssue {
+    fn from(parent: NestedParent) -> Self {
+        // A parent can live in another project than its child, so the child's own
+        // project says nothing about it. The part of an issue key before its last
+        // hyphen is always the project key.
+        let project_key = parent
+            .key
+            .rsplit_once('-')
+            .map(|(project, _)| project.to_owned())
+            .unwrap_or_default();
+        let fields = parent.fields;
+
+        Self {
+            key: parent.key,
+            id: parent.id,
+            self_url: parent.self_url,
+            fields: IssueFields {
+                summary: fields.summary.unwrap_or_default(),
+                description: fields.description,
+                issue_type: fields.issue_type.unwrap_or_else(|| IssueType {
+                    id: String::new(),
+                    name: String::new(),
+                    description: None,
+                    icon_url: None,
+                    subtask: false,
+                }),
+                status: fields.status.unwrap_or_else(|| IssueStatus {
+                    id: String::new(),
+                    name: String::new(),
+                    description: None,
+                    category: None,
+                }),
+                priority: fields.priority,
+                assignee: fields.assignee,
+                reporter: fields.reporter,
+                project: fields.project.unwrap_or_else(|| Project {
+                    id: String::new(),
+                    key: project_key,
+                    name: String::new(),
+                    description: None,
+                    project_type_key: None,
+                    avatar_urls: None,
+                }),
+                created: fields.created,
+                updated: fields.updated,
+                resolution_date: fields.resolution_date,
+                labels: fields.labels.unwrap_or_default(),
+                components: fields.components.unwrap_or_default(),
+                parent: fields.parent,
+                custom_fields: fields.custom_fields,
+            },
+        }
+    }
+}
+
+/// Reads the summary Jira nests as a parent into the crate's own issue type.
+fn deserialize_parent<'de, D>(deserializer: D) -> Result<Option<Box<JiraIssue>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<NestedParent>::deserialize(deserializer)?
+        .map(JiraIssue::from)
+        .map(Box::new))
 }
 
 /// Issue type information
@@ -85,6 +198,11 @@ pub struct IssueStatus {
     /// Status description
     pub description: Option<String>,
     /// Status category
+    ///
+    /// Jira calls this member `statusCategory`, and that is the name read from a
+    /// response. It is still serialized as `category`, the name earlier releases
+    /// of this crate wrote.
+    #[serde(default, alias = "statusCategory")]
     pub category: Option<StatusCategory>,
 }
 
@@ -92,13 +210,17 @@ pub struct IssueStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct StatusCategory {
     /// Category ID
+    #[serde(default)]
     pub id: i32,
     /// Category key (e.g., "new", "indeterminate", "done")
+    #[serde(default)]
     pub key: String,
-    /// Category name
+    /// Category name. Jira documents replies that leave it out, and it is empty
+    /// for those.
+    #[serde(default)]
     pub name: String,
     /// Color name for UI
-    #[serde(rename = "colorName")]
+    #[serde(rename = "colorName", default)]
     pub color_name: String,
 }
 
@@ -570,6 +692,134 @@ mod tests {
             body.get("assignee").is_none() && body.get("components").is_none(),
             "an unset optional must not appear at all: {body}"
         );
+    }
+
+    /// The `parent` object in the shape Jira nests it: a summary with no project,
+    /// labels or components.
+    fn nested_parent() -> serde_json::Value {
+        serde_json::json!({
+            "id": "10010",
+            "key": "KAN-10",
+            "self": "https://company.atlassian.net/rest/api/2/issue/10010",
+            "fields": {
+                "summary": "Rotate credentials",
+                "status": {
+                    "self": "https://company.atlassian.net/rest/api/2/status/3",
+                    "description": "Being worked on",
+                    "iconUrl": "https://company.atlassian.net/images/inprogress.png",
+                    "name": "In Progress",
+                    "id": "3",
+                    "statusCategory": {
+                        "self": "https://company.atlassian.net/rest/api/2/statuscategory/4",
+                        "id": 4,
+                        "key": "indeterminate",
+                        "colorName": "yellow",
+                        "name": "In Progress"
+                    }
+                },
+                "priority": {
+                    "self": "https://company.atlassian.net/rest/api/2/priority/3",
+                    "iconUrl": "https://company.atlassian.net/images/medium.svg",
+                    "name": "Medium",
+                    "id": "3"
+                },
+                "issuetype": {
+                    "self": "https://company.atlassian.net/rest/api/2/issuetype/10000",
+                    "id": "10000",
+                    "description": "A big user story",
+                    "iconUrl": "https://company.atlassian.net/images/epic.svg",
+                    "name": "Epic",
+                    "subtask": false,
+                    "hierarchyLevel": 1
+                }
+            }
+        })
+    }
+
+    fn issue_with_parent(parent: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "id": "10011",
+            "key": "OPS-11",
+            "fields": {
+                "summary": "Rotate the CI token",
+                "issuetype": {"id": "10001", "name": "Task", "subtask": false},
+                "status": {"id": "1", "name": "To Do"},
+                "project": {"id": "10001", "key": "OPS", "name": "Operations"},
+                "labels": [],
+                "components": [],
+                "parent": parent
+            }
+        })
+    }
+
+    #[test]
+    fn an_issue_with_a_parent_parses() {
+        let issue: JiraIssue = serde_json::from_value(issue_with_parent(&nested_parent()))
+            .expect("a child issue parses");
+
+        let parent = issue.fields.parent.expect("the parent is read");
+        assert_eq!(parent.key, "KAN-10");
+        assert_eq!(parent.id, "10010");
+        assert_eq!(parent.fields.summary, "Rotate credentials");
+        assert_eq!(parent.fields.issue_type.name, "Epic");
+        assert_eq!(parent.fields.priority.expect("priority").name, "Medium");
+        // From the parent's own key and not from the child, which lives elsewhere.
+        assert_eq!(parent.fields.project.key, "KAN");
+        assert_eq!(parent.fields.project.name, "");
+        assert_eq!(parent.fields.labels, [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_parsed_parent_survives_its_own_serialized_form() {
+        let issue: JiraIssue =
+            serde_json::from_value(issue_with_parent(&nested_parent())).expect("parses");
+        let again: JiraIssue =
+            serde_json::from_value(serde_json::to_value(&issue).expect("serializes"))
+                .expect("parses again");
+
+        assert_eq!(again, issue);
+    }
+
+    #[test]
+    fn an_absent_null_or_bare_parent_is_not_an_error() {
+        let mut body = issue_with_parent(&serde_json::Value::Null);
+        let issue: JiraIssue = serde_json::from_value(body.clone()).expect("null parses");
+        assert_eq!(issue.fields.parent, None);
+
+        body["fields"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("parent");
+        let issue: JiraIssue = serde_json::from_value(body).expect("absent parses");
+        assert_eq!(issue.fields.parent, None);
+
+        let issue: JiraIssue = serde_json::from_value(issue_with_parent(&serde_json::json!({
+            "id": "10010",
+            "key": "KAN-10"
+        })))
+        .expect("a parent without fields parses");
+        assert_eq!(issue.fields.parent.expect("parent").key, "KAN-10");
+    }
+
+    #[test]
+    fn a_status_category_is_read_under_jiras_own_name() {
+        let status: IssueStatus = serde_json::from_value(serde_json::json!({
+            "id": "5",
+            "name": "Closed",
+            "statusCategory": {"id": 9, "key": "completed", "colorName": "green"}
+        }))
+        .expect("a category without a name parses");
+        let category = status.category.expect("the category is read");
+        assert_eq!(category.key, "completed");
+        assert_eq!(category.name, "");
+
+        let old_form: IssueStatus = serde_json::from_value(serde_json::json!({
+            "id": "1",
+            "name": "To Do",
+            "category": {"id": 2, "key": "new", "name": "To Do", "colorName": "blue-gray"}
+        }))
+        .expect("the name this crate writes still parses");
+        assert_eq!(old_form.category.expect("category").id, 2);
     }
 
     #[test]

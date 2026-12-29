@@ -9,6 +9,16 @@ the notes of its GitHub Release.
 
 ## [Unreleased]
 
+### Fixed
+
+- `get_issue`, `create_issue` and `search_issues` read an issue that has a parent. Jira nests the parent as a summary
+  with no project, labels or components, which failed the whole reply. `create_issue` could therefore report an error
+  for a child issue it had just created.
+- `create_issue` returns `AtlassianError::IssueCreatedUnread`, with the new issue's key, when the create worked and
+  reading the issue back did not. It is never retryable. `tflux-atlassian issue-create` prints the key and exits 0 in
+  that case, so a script that retries on failure no longer creates a duplicate.
+- `IssueStatus::category` is filled from `statusCategory`, the name Jira uses. It was always empty before.
+
 ## [0.6.0]
 
 ### Changed
