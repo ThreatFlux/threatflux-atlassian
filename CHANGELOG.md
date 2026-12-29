@@ -11,6 +11,13 @@ the notes of its GitHub Release.
 
 ### Changed
 
+- ADF tables, panels, expands, task and decision lists, media, mentions, emoji, dates, statuses, link cards, colours and
+  sub/superscript parse into their own `AdfBlock`, `AdfInline` and `AdfMark` variants instead of `Unknown`.
+- `AdfDocument::validate` follows Atlassian's schema for what a node may hold. It now also refuses a heading, rule or
+  quotation in a list item, a heading or rule in a quotation, an empty quotation, and `code` combined with any mark but
+  `link`.
+- A redirected write is an error instead of a success. A 302 used to turn it into a `GET` that changed nothing. Reads
+  still follow redirects, but never from HTTPS to HTTP.
 - **Breaking:** `AtlassianError::RateLimit`, `NotFound` and `PermissionDenied` gained a `diagnostics` member, as
   `Http`, `Authentication` and `JiraApi` already have. A pattern that names every member needs `..`, and code that
   builds one of these variants sets `diagnostics: None`.
@@ -34,6 +41,7 @@ the notes of its GitHub Release.
 
 ### Added
 
+- Typed, validated ADF writes for the nodes and marks named under *Changed*, in descriptions, comments and worklogs.
 - Much more of Jira's v3 API on `AtlassianClient::v3`:
   - issues: delete, create and edit screens, bulk create, bulk read, history, archiving, transitions, assignment and
     notification mail;
@@ -62,6 +70,9 @@ the notes of its GitHub Release.
 
 ### Fixed
 
+- The OAuth token reply Atlassian documents has no `token_type` and failed to parse. It defaults to `Bearer`.
+- `AuthManager::exchange_code_for_token` refuses a callback when it has no stored state to compare it with. It used to
+  skip the check.
 - `search_issues`, `get_project_issues`, `get_projects` and the CLI's `issue-search`, `project-issues` and
   `projects-list` work on Jira Cloud again. They called `GET /rest/api/2/search`, which Atlassian removed, and the
   deprecated `GET /rest/api/2/project`; they now walk `POST /rest/api/2/search/jql` and

@@ -29,7 +29,10 @@
 //!         state: Some(state),
 //!     })
 //!     .await?;
-//! let site = auth.accessible_resources().await?.remove(0);
+//! let sites = auth.accessible_resources().await?;
+//! let Some(site) = sites.first() else {
+//!     return Ok(()); // The grant reaches no site.
+//! };
 //! let client = AtlassianClient::new(AtlassianConfig::bearer(
 //!     AtlassianConfig::gateway_url(&site.id)?,
 //!     token.access_token,
@@ -183,6 +186,7 @@ pub struct AccessToken {
     /// The access token string
     pub access_token: SecretString,
     /// Token type (usually "Bearer")
+    #[serde(default = "bearer")]
     pub token_type: String,
     /// UTC token expiration timestamp, deserialized from an RFC 3339 string.
     ///
@@ -210,6 +214,9 @@ pub struct TokenResponse {
     /// Access token
     pub access_token: SecretString,
     /// Token type
+    ///
+    /// `Bearer` when the reply does not say. Atlassian's documented one does not.
+    #[serde(default = "bearer")]
     pub token_type: String,
     /// Expires in seconds
     pub expires_in: Option<u64>,
@@ -217,6 +224,11 @@ pub struct TokenResponse {
     pub refresh_token: Option<SecretString>,
     /// Granted scope
     pub scope: Option<String>,
+}
+
+/// The type of a token whose reply names none.
+fn bearer() -> String {
+    "Bearer".to_string()
 }
 
 impl TokenResponse {
@@ -262,8 +274,11 @@ pub struct AuthManager {
 impl AuthManager {
     /// Create new authorization manager
     pub fn new(config: OAuthConfig) -> Self {
+        // A token request carries the client secret in its body, so it goes to the
+        // configured endpoint and nowhere a redirect points.
         let client = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|err| {
                 warn!(
@@ -416,12 +431,15 @@ impl AuthManager {
         info!("Exchanging authorization code for access token");
 
         // Validate state parameter
-        if let Some(expected_state) = &self.config.state {
-            if auth_response.state.as_ref() != Some(expected_state) {
-                return Err(AtlassianError::auth(
-                    "Invalid state parameter - possible CSRF attack",
-                ));
-            }
+        let expected_state = self
+            .config
+            .state
+            .as_ref()
+            .ok_or_else(|| AtlassianError::auth("No state to check the callback against"))?;
+        if auth_response.state.as_ref() != Some(expected_state) {
+            return Err(AtlassianError::auth(
+                "Invalid state parameter - possible CSRF attack",
+            ));
         }
 
         let code_verifier = self
@@ -499,7 +517,7 @@ impl AuthManager {
         if !response.status().is_success() {
             return Err(map_error_response(
                 response,
-                FailureContext::new(FailureShape::OAuthToken, "Site listing", self.diagnostics),
+                FailureContext::new(FailureShape::JiraRest, "Site listing", self.diagnostics),
             )
             .await);
         }
@@ -715,9 +733,9 @@ mod tests {
             "/oauth/token",
             Step::json(
                 200,
+                // As documented, with no `token_type`.
                 &serde_json::json!({"access_token": "at-2", "expires_in": 3600,
-                                    "scope": "read:jira-work", "token_type": "Bearer",
-                                    "refresh_token": "rt-2"}),
+                                    "scope": "read:jira-work", "refresh_token": "rt-2"}),
             ),
         )
         .await;
@@ -738,6 +756,7 @@ mod tests {
             .await
             .unwrap();
 
+        assert_eq!(response.token_type, "Bearer");
         assert_eq!(response.refresh_token.unwrap().expose_secret(), "rt-2");
         let sent = mock.journal().await.remove(0);
         assert_eq!(
@@ -753,6 +772,50 @@ mod tests {
                 "refresh_token": "rt-1"
             }))
         );
+    }
+
+    #[tokio::test]
+    async fn a_token_request_is_not_carried_to_a_redirect() {
+        use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+        let mock = JiraMock::start().await;
+        let elsewhere = JiraMock::start().await;
+        let redirect = Step::raw(307, b"", "text/plain").header("Location", &elsewhere.url("/x"));
+        mock.stub("POST", "/oauth/token", redirect).await;
+        let manager = manager();
+        let request = TokenRequest {
+            grant_type: "refresh_token",
+            client_id: "test-client-id",
+            client_secret: manager.client_secret(),
+            code: None,
+            redirect_uri: None,
+            code_verifier: None,
+            refresh_token: Some("rt-1"),
+        };
+
+        let endpoint = Url::parse(&mock.url("/oauth/token")).unwrap();
+        let result = manager
+            .request_token(&endpoint, &request, "Token refresh")
+            .await;
+
+        assert!(result.is_err());
+        assert!(elsewhere.journal().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_callback_is_refused_when_there_is_no_state_to_check() {
+        let mut manager = manager();
+        manager.config.code_verifier = Some(SecretString::from("verifier"));
+
+        let error = manager
+            .exchange_code_for_token(AuthorizationResponse {
+                code: SecretString::from("code"),
+                state: Some("forged".to_string()),
+            })
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("No state"), "{error}");
     }
 
     #[tokio::test]

@@ -453,15 +453,10 @@ async fn an_estimate_is_read_and_set_for_one_board() {
         .await;
     assert_eq!(estimate.value, Some(json!(8.0)));
 
-    for (value, body) in [
-        (Some("8.0"), json!({"value": "8.0"})),
-        (None, json!({"value": null})),
-    ] {
-        Call::new("PUT", "/rest/agile/1.0/issue/HSP-1/estimation")
-            .query(&[("boardId", "92")])
-            .body(body)
-            .reply(json!({"fieldId": "customfield_12532", "value": 8.0}))
-            .check(|client| async move { client.agile().set_estimation("HSP-1", 92, value).await })
-            .await;
-    }
+    Call::new("PUT", "/rest/agile/1.0/issue/HSP-1/estimation")
+        .query(&[("boardId", "92")])
+        .body(json!({"value": "8.0"}))
+        .reply(json!({"fieldId": "customfield_12532", "value": 8.0}))
+        .check(|client| async move { client.agile().set_estimation("HSP-1", 92, "8.0").await })
+        .await;
 }

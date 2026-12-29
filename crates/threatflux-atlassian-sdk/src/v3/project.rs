@@ -490,7 +490,7 @@ pub struct V3VersionQuery {
     pub order_by: Option<String>,
     /// Offset of the first version.
     pub start_at: Option<u64>,
-    /// Page size, up to 50.
+    /// Page size.
     pub max_results: Option<u32>,
 }
 
@@ -568,7 +568,7 @@ pub struct V3ComponentQuery {
     pub order_by: Option<String>,
     /// Offset of the first component.
     pub start_at: Option<u64>,
-    /// Page size, up to 50.
+    /// Page size.
     pub max_results: Option<u32>,
 }
 
@@ -640,7 +640,7 @@ pub struct V3FieldQuery {
     pub order_by: Option<String>,
     /// Offset of the first field.
     pub start_at: Option<u64>,
-    /// Page size, up to 50.
+    /// Page size.
     pub max_results: Option<u32>,
 }
 
@@ -830,7 +830,7 @@ pub struct V3FilterQuery {
     pub expand: Vec<String>,
     /// Offset of the first filter.
     pub start_at: Option<u64>,
-    /// Page size, up to 100.
+    /// Page size.
     pub max_results: Option<u32>,
 }
 
@@ -926,7 +926,8 @@ impl V3FilterQuery {
     }
 }
 
-/// A new project.
+/// A new project. A template brings its own schemes, so it cannot be combined with an
+/// issue type or workflow scheme.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -1161,9 +1162,6 @@ pub struct CreateVersion {
     /// Release date, as `2026-07-06`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
-    /// Whether it is released.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub released: Option<bool>,
     /// Whether it is archived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
@@ -1179,7 +1177,6 @@ impl CreateVersion {
             description: None,
             start_date: None,
             release_date: None,
-            released: None,
             archived: None,
         }
     }
@@ -1202,13 +1199,6 @@ impl CreateVersion {
     #[must_use]
     pub fn with_release_date(mut self, release_date: impl Into<String>) -> Self {
         self.release_date = Some(release_date.into());
-        self
-    }
-
-    /// Sets [`released`](Self::released).
-    #[must_use]
-    pub const fn with_released(mut self, released: bool) -> Self {
-        self.released = Some(released);
         self
     }
 
@@ -1732,8 +1722,11 @@ impl JiraV3<'_> {
             .await
     }
 
-    /// Moves every issue of a version to another one, and deletes the first. `PUT
-    /// /rest/api/3/version/{version_id}/mergeto/{into_version_id}`.
+    /// Replaces a version with another one as the fix version of its issues, then
+    /// deletes it. `PUT /rest/api/3/version/{version_id}/mergeto/{into_version_id}`.
+    ///
+    /// Only the fix version moves over. Use [`delete_version`](Self::delete_version) to
+    /// say what happens to the affected version as well.
     ///
     /// # Errors
     ///

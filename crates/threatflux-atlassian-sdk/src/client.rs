@@ -16,8 +16,8 @@ use crate::types::{
 };
 use crate::v3::JiraV3;
 use base64::prelude::*;
-use reqwest::header::{HeaderMap, HeaderValue};
-use reqwest::{multipart, Certificate, Client, ClientBuilder, Method, Response};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
+use reqwest::{multipart, redirect, Certificate, Client, ClientBuilder, Method, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -34,6 +34,9 @@ struct CreateIssueResponse {
 
 /// First path segment of every Confluence route.
 const CONFLUENCE_CONTEXT: &str = "wiki";
+
+/// How many redirects a read follows before it gives up.
+const MAX_REDIRECTS: usize = 5;
 
 /// Longest prefix of a caller-supplied value that may reach a log line.
 const PREVIEW_LIMIT: usize = 48;
@@ -163,7 +166,10 @@ impl<'a> TransportRequest<'a> {
 /// URL, applies credentials, and maps a failure response onto [`AtlassianError`].
 #[derive(Debug, Clone)]
 pub(crate) struct Transport {
+    /// Sends everything that is not a plain read. It follows no redirect.
     client: Client,
+    /// Sends plain reads, and follows a redirect to a download.
+    reader: Client,
     config: AtlassianConfig,
     diagnostics: DiagnosticsPolicy,
 }
@@ -174,8 +180,8 @@ impl Transport {
         &self.config
     }
 
-    /// Build the HTTP client described by `config`.
-    fn new(config: AtlassianConfig) -> Result<Self> {
+    /// The settings both HTTP clients share.
+    fn client_builder(config: &AtlassianConfig) -> Result<ClientBuilder> {
         let mut client_builder = ClientBuilder::new()
             .timeout(config.timeout)
             .user_agent(&config.user_agent)
@@ -208,12 +214,46 @@ impl Transport {
             }
         }
 
-        let client = client_builder
-            .build()
-            .map_err(|e| AtlassianError::config(format!("Failed to create HTTP client: {e}")))?;
+        Ok(client_builder)
+    }
+
+    /// Where a read may be redirected: anywhere, as long as it stays encrypted.
+    ///
+    /// Confluence serves a download from another host that way. reqwest drops the
+    /// `Authorization` header when the host changes.
+    fn read_redirects() -> redirect::Policy {
+        redirect::Policy::custom(|attempt| {
+            let was_encrypted = attempt
+                .previous()
+                .last()
+                .is_some_and(|url| url.scheme() == "https");
+            if attempt.previous().len() > MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if was_encrypted && attempt.url().scheme() != "https" {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        })
+    }
+
+    /// Build the HTTP clients described by `config`.
+    fn new(config: AtlassianConfig) -> Result<Self> {
+        let client_builder = Self::client_builder(&config)?;
+        let build = |builder: ClientBuilder| {
+            builder
+                .build()
+                .map_err(|e| AtlassianError::config(format!("Failed to create HTTP client: {e}")))
+        };
+        // A redirected write is worse than a failed one: a 302 turns a POST into a
+        // GET that succeeds without having changed anything, and a 307 carries the
+        // body to a host that no policy checked.
+        let client = build(client_builder.redirect(redirect::Policy::none()))?;
+        let reader = build(Self::client_builder(&config)?.redirect(Self::read_redirects()))?;
 
         Ok(Self {
             client,
+            reader,
             config,
             diagnostics: DiagnosticsPolicy::default(),
         })
@@ -363,8 +403,17 @@ impl Transport {
             request.idempotency()
         );
 
-        let mut builder = self
-            .client
+        // A header the caller added could be a secret for this host alone, and
+        // reqwest would take it along to another one.
+        let follows_redirects =
+            request.method == Method::GET && request.headers.keys().all(|name| name == ACCEPT);
+        let client = if follows_redirects {
+            &self.reader
+        } else {
+            &self.client
+        };
+
+        let mut builder = client
             .request(request.method, url)
             .header("Authorization", self.authorization_header()?)
             .header("Accept", "application/json");

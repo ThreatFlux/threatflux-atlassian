@@ -20,7 +20,15 @@ use crate::rest::{next_offset, null_as_default, set_rich_text, OffsetPage};
 pub const MAX_BULK_CREATE: usize = 50;
 
 /// The most issues [`JiraV3::fetch_issues`] reads in one call.
-pub const MAX_BULK_FETCH: usize = 100;
+///
+/// Jira takes more than [`DEFAULT_BULK_FETCH`] only for a lean request: one that
+/// names its fields, without wildcards, at most 100 of them and none that holds a
+/// list such as `comment`, and that expands nothing heavy such as `changelog` or
+/// `renderedFields`. It answers any other with a 400.
+pub const MAX_BULK_FETCH: usize = 1_000;
+
+/// The most issues [`JiraV3::fetch_issues`] reads whatever the request asks for.
+pub const DEFAULT_BULK_FETCH: usize = 100;
 
 /// Refuses a list that is empty or longer than Jira takes.
 pub(super) fn check_count(what: &str, count: usize, limit: usize) -> Result<()> {
@@ -88,8 +96,7 @@ impl CreateMetaIssueTypes {
     /// The offset of the next page, or `None` once every issue type was read.
     #[must_use]
     pub fn next_start_at(&self) -> Option<u64> {
-        let start = self.start_at.unwrap_or_default();
-        next_offset(start, self.issue_types.len(), self.total, None)
+        next_offset(self.start_at, self.issue_types.len(), self.total, None)
     }
 }
 
@@ -97,8 +104,7 @@ impl CreateMetaFields {
     /// The offset of the next page, or `None` once every field was read.
     #[must_use]
     pub fn next_start_at(&self) -> Option<u64> {
-        let start = self.start_at.unwrap_or_default();
-        next_offset(start, self.fields.len(), self.total, None)
+        next_offset(self.start_at, self.fields.len(), self.total, None)
     }
 }
 
@@ -356,7 +362,8 @@ pub struct FetchedIssues {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub issues: Vec<V3Issue>,
-    /// The issues that could not be read.
+    /// The issues Jira failed to load. An issue that does not exist or is hidden from
+    /// the caller is not among them.
     #[serde(
         default,
         deserialize_with = "null_as_default",
@@ -368,7 +375,7 @@ pub struct FetchedIssues {
     pub other: BTreeMap<String, Value>,
 }
 
-/// An issue a bulk read could not return.
+/// An issue Jira failed to load in a bulk read.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -568,7 +575,8 @@ impl EditOptions {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct FetchIssues {
-    /// Ids or keys, up to [`MAX_BULK_FETCH`].
+    /// Ids or keys, up to [`DEFAULT_BULK_FETCH`], or [`MAX_BULK_FETCH`] for a lean
+    /// request.
     #[serde(rename = "issueIdsOrKeys")]
     pub issues: Vec<String>,
     /// Fields to return. Every navigable field by default.
@@ -630,7 +638,7 @@ pub struct FetchChangelogs {
     /// Only changes to these fields, up to 10.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field_ids: Option<Vec<String>>,
-    /// Page size, up to 10,000.
+    /// Page size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_results: Option<u32>,
     /// Token of the page to read.
@@ -1003,8 +1011,10 @@ impl JiraV3<'_> {
     /// /rest/api/3/issue/bulkfetch`.
     ///
     /// Issues come back in ascending id order, whatever order they were asked for in.
-    /// One that cannot be read is listed in
-    /// [`issue_errors`](FetchedIssues::issue_errors).
+    /// One that does not exist, or that the caller cannot see, is left out without a
+    /// word: compare the reply with what was asked for.
+    /// [`issue_errors`](FetchedIssues::issue_errors) covers only issues Jira failed to
+    /// load.
     ///
     /// # Errors
     ///

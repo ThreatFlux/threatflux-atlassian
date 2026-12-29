@@ -11,7 +11,7 @@
 //! let agile = client.agile();
 //!
 //! let boards = agile
-//!     .list_boards(&BoardQuery::new().with_project_key_or_id("KAN"))
+//!     .list_boards(&BoardQuery::new().with_project_key_or_id("KAN").with_board_type("scrum"))
 //!     .await?;
 //! for board in &boards.values {
 //!     let active = SprintQuery::new().with_state(["active"]);
@@ -288,7 +288,7 @@ impl<'a> JiraSoftware<'a> {
 
     /// Lists a board's sprints. `GET /rest/agile/1.0/board/{board_id}/sprint`.
     ///
-    /// Only a Scrum board has sprints. Jira refuses the call for any other board.
+    /// Jira refuses the call for a board that has no sprints, such as a Kanban board.
     ///
     /// # Errors
     ///
@@ -391,6 +391,9 @@ impl<'a> JiraSoftware<'a> {
     /// Reads one page of the issues that are in an epic and on a board. `GET
     /// /rest/software/1.0/board/{board_id}/epic/{epic_id}/issue`.
     ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
+    ///
     /// # Errors
     ///
     /// Whatever the transport returns.
@@ -420,6 +423,9 @@ impl<'a> JiraSoftware<'a> {
 
     /// Reads one page of the issues on a board that are in no epic. `GET
     /// /rest/software/1.0/board/{board_id}/epic/none/issue`.
+    ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
     ///
     /// # Errors
     ///
@@ -677,6 +683,9 @@ impl<'a> JiraSoftware<'a> {
 
     /// Reads an epic. `GET /rest/agile/1.0/epic/{epic}`.
     ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
+    ///
     /// # Errors
     ///
     /// Whatever the transport returns.
@@ -693,6 +702,9 @@ impl<'a> JiraSoftware<'a> {
 
     /// Changes an epic, leaving what the request does not set as it is. `POST
     /// /rest/agile/1.0/epic/{epic}`.
+    ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
     ///
     /// # Errors
     ///
@@ -711,6 +723,9 @@ impl<'a> JiraSoftware<'a> {
     /// Ranks an epic before or after another one. `PUT
     /// /rest/agile/1.0/epic/{epic}/rank`.
     ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
+    ///
     /// # Errors
     ///
     /// Whatever the transport returns.
@@ -727,6 +742,9 @@ impl<'a> JiraSoftware<'a> {
 
     /// Reads one page of the issues in an epic. `GET
     /// /rest/software/1.0/epic/{epic}/issue`.
+    ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
     ///
     /// # Errors
     ///
@@ -746,6 +764,9 @@ impl<'a> JiraSoftware<'a> {
     /// Reads one page of the issues that are in no epic. `GET
     /// /rest/software/1.0/epic/none/issue`.
     ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
+    ///
     /// # Errors
     ///
     /// Whatever the transport returns.
@@ -763,6 +784,9 @@ impl<'a> JiraSoftware<'a> {
     /// Moves up to [`MAX_ISSUES_PER_MOVE`] issues to an epic. `POST
     /// /rest/agile/1.0/epic/{epic}/issue`.
     ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
+    ///
     /// # Errors
     ///
     /// [`AtlassianError::Validation`] if the number of issues is out of range, before anything is sent. Otherwise whatever the transport returns.
@@ -779,6 +803,9 @@ impl<'a> JiraSoftware<'a> {
 
     /// Takes up to [`MAX_ISSUES_PER_MOVE`] issues out of their epic. `POST
     /// /rest/agile/1.0/epic/none/issue`.
+    ///
+    /// For epics of company-managed projects. In a team-managed one an epic is an
+    /// ordinary parent: use the JQL field `parent` and the issue calls instead.
     ///
     /// # Errors
     ///
@@ -808,7 +835,7 @@ impl<'a> JiraSoftware<'a> {
             .await
     }
 
-    /// Sets an issue's estimate on a board, or clears it with `None`. `PUT
+    /// Sets an issue's estimate on a board. `PUT
     /// /rest/agile/1.0/issue/{issue}/estimation`.
     ///
     /// The board decides which field is written. A time-tracking board takes text such
@@ -821,7 +848,7 @@ impl<'a> JiraSoftware<'a> {
         &self,
         issue: &str,
         board_id: u64,
-        value: Option<&str>,
+        value: &str,
     ) -> Result<IssueEstimation> {
         let query = [("boardId", board_id.to_string())];
         let body = json!({ "value": value });

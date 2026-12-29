@@ -170,7 +170,8 @@ impl ApiRequest {
     /// Marks a `POST` as a read, which lets it be retried after a transient failure.
     ///
     /// Only for an endpoint that changes nothing, such as a search that takes its
-    /// query in the body. A write marked this way can be applied twice.
+    /// query in the body. A write marked this way can be applied twice. The mark has
+    /// no effect on a `PUT`, `PATCH` or `DELETE`, which are always writes.
     #[must_use]
     pub const fn read_only(mut self) -> Self {
         self.read_only = true;
@@ -268,7 +269,7 @@ impl AtlassianClient {
         }
         let headers = request.header_map()?;
         let segments: Vec<&str> = request.segments.iter().map(String::as_str).collect();
-        let idempotency = if request.read_only {
+        let idempotency = if request.read_only && request.method == ApiMethod::Post {
             Idempotency::ReadOnly
         } else {
             Idempotency::UnsafeWrite

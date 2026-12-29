@@ -7,12 +7,13 @@ use common::{client_for, Call};
 use serde_json::{json, Value};
 use threatflux_atlassian_sdk::adf::{AdfDocument, RichText};
 use threatflux_atlassian_sdk::v3::{
-    CreateComponent, CreateProject, CreateVersion, DeleteVersion, EditOptions, FetchChangelogs,
-    FetchIssues, LinkIssues, Notification, Recipients, RemoteLinkRequest, RemoteObject, SaveFilter,
-    TransitionRequest, UpdateComponent, UpdateProject, UpdateVersion, UserQuery,
-    V3AddCommentRequest, V3ComponentQuery, V3CreateIssueFields, V3FieldQuery, V3FilterQuery,
-    V3IssueRef, V3LinkType, V3NamedRef, V3ProjectQuery, V3ProjectRef, V3UpdateIssueRequest, V3User,
-    V3VersionQuery, V3Visibility, WebhookDetails, WorklogOptions, WorklogQuery, WorklogRequest,
+    BulkTransitionQuery, CreateComponent, CreateProject, CreateVersion, DeleteVersion, EditOptions,
+    FetchChangelogs, FetchIssues, LinkIssues, Notification, Recipients, RemoteLinkRequest,
+    RemoteObject, SaveFilter, TransitionRequest, UpdateComponent, UpdateProject, UpdateVersion,
+    UserQuery, V3AddCommentRequest, V3ComponentQuery, V3CreateIssueFields, V3FieldQuery,
+    V3FilterQuery, V3IssueRef, V3LinkType, V3NamedRef, V3ProjectQuery, V3ProjectRef,
+    V3UpdateIssueRequest, V3User, V3VersionQuery, V3Visibility, WebhookDetails, WorklogOptions,
+    WorklogQuery, WorklogRequest,
 };
 use threatflux_atlassian_sdk::AtlassianError;
 use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
@@ -352,18 +353,18 @@ async fn watchers_and_votes_come_and_go() {
         .await;
     assert_eq!(watchers.watch_count, Some(1));
 
-    // The body is the account id itself, as a JSON string.
+    // The body is the account id itself, as a JSON string, or nothing at all.
     for (account, body) in [
         (
             Some("5b10ac8d82e05b22cc7d4ef5"),
-            json!("5b10ac8d82e05b22cc7d4ef5"),
+            r#""5b10ac8d82e05b22cc7d4ef5""#,
         ),
-        (None, Value::Null),
+        (None, ""),
     ] {
-        Call::new("POST", "/rest/api/3/issue/ED-1/watchers")
-            .body(body)
-            .check(|client| async move { client.v3().add_watcher("ED-1", account).await })
+        let ((), request) = Call::new("POST", "/rest/api/3/issue/ED-1/watchers")
+            .exchange(|client| async move { client.v3().add_watcher("ED-1", account).await })
             .await;
+        assert_eq!(request.body_text(), body);
     }
     Call::new("DELETE", "/rest/api/3/issue/ED-1/watchers")
         .query(&[("accountId", "5b10ac8d82e05b22cc7d4ef5")])
@@ -507,25 +508,24 @@ async fn issues_are_linked_to_each_other() {
         .check(|client| async move { client.v3().list_link_types().await })
         .await;
     assert_eq!(kinds[0].inward.as_deref(), Some("Duplicated by"));
-    for (method, path) in [
-        ("POST", "/rest/api/3/issueLinkType"),
-        ("PUT", "/rest/api/3/issueLinkType/1000"),
-    ] {
-        Call::new(method, path)
-            .body(json!({"name": "Duplicate", "inward": "Duplicated by", "outward": "Duplicates"}))
-            .reply(kind.clone())
-            .check(|client| async move {
-                let mut link_type = V3LinkType::by_name("Duplicate");
-                link_type.inward = Some("Duplicated by".to_string());
-                link_type.outward = Some("Duplicates".to_string());
-                if method == "POST" {
-                    client.v3().create_link_type(&link_type).await
-                } else {
-                    client.v3().update_link_type("1000", &link_type).await
-                }
-            })
-            .await;
-    }
+    Call::new("POST", "/rest/api/3/issueLinkType")
+        .body(json!({"name": "Duplicate", "inward": "Duplicated by", "outward": "Duplicates"}))
+        .reply(kind.clone())
+        .check(|client| async move {
+            client
+                .v3()
+                .create_link_type("Duplicate", "Duplicated by", "Duplicates")
+                .await
+        })
+        .await;
+    Call::new("PUT", "/rest/api/3/issueLinkType/1000")
+        .body(json!({"name": "Copy"}))
+        .reply(kind.clone())
+        .check(|client| async move {
+            let link_type = V3LinkType::by_name("Copy");
+            client.v3().update_link_type("1000", &link_type).await
+        })
+        .await;
     Call::new("DELETE", "/rest/api/3/issueLinkType/1000")
         .check(|client| async move { client.v3().delete_link_type("1000").await })
         .await;
@@ -654,7 +654,24 @@ async fn rich_text_is_refused_on_every_new_write_path_when_it_cannot_be_sent() {
         .err(),
         v3.add_worklog(
             "ED-1",
-            &WorklogRequest::new().with_comment(unreadable()),
+            &WorklogRequest::new()
+                .with_started("2021-01-17T12:34:00.000+0000")
+                .with_time_spent("1h")
+                .with_comment(unreadable()),
+            &WorklogOptions::new(),
+        )
+        .await
+        .err(),
+        v3.add_worklog(
+            "ED-1",
+            &WorklogRequest::new().with_time_spent("1h"),
+            &WorklogOptions::new(),
+        )
+        .await
+        .err(),
+        v3.add_worklog(
+            "ED-1",
+            &WorklogRequest::new().with_started("2021-01-17T12:34:00.000+0000"),
             &WorklogOptions::new(),
         )
         .await
@@ -1100,7 +1117,7 @@ async fn bulk_operations_start_a_task_that_can_be_followed() {
         .await;
 
     let open = Call::new("GET", "/rest/api/3/bulk/issues/transition")
-        .query(&[("issueIdsOrKeys", "EPIC-1,10001")])
+        .query(&[("issueIdsOrKeys", "EPIC-1,10001"), ("startingAfter", "abc")])
         .reply(json!({"availableTransitions": [{
             "isTransitionsFiltered": false, "issues": ["EPIC-1", "10001"],
             "transitions": [{"transitionId": 11, "transitionName": "To Do",
@@ -1108,7 +1125,10 @@ async fn bulk_operations_start_a_task_that_can_be_followed() {
         .check(|client| async move {
             client
                 .v3()
-                .list_bulk_transitions(&["EPIC-1", "10001"])
+                .list_bulk_transitions(
+                    &["EPIC-1", "10001"],
+                    &BulkTransitionQuery::new().with_starting_after("abc"),
+                )
                 .await
         })
         .await;
@@ -1204,4 +1224,47 @@ async fn webhooks_are_registered_refreshed_and_deleted() {
         .body(json!({"webhookIds": [10000]}))
         .check(|client| async move { client.v3().delete_webhooks(&[10_000]).await })
         .await;
+}
+
+#[tokio::test]
+async fn a_redirected_write_is_an_error_and_goes_nowhere() {
+    let mock = JiraMock::start().await;
+    let elsewhere = JiraMock::start().await;
+    for (status, path) in [
+        (302, "/rest/api/3/issue/ED-1/votes"),
+        (307, "/rest/api/3/issueLink"),
+    ] {
+        let step = Step::raw(status, b"", "text/html").header("Location", &elsewhere.url("/login"));
+        mock.stub("POST", path, step).await;
+    }
+    let client = client_for(&mock);
+
+    let voted = client.v3().add_vote("ED-1").await;
+    assert_eq!(voted.expect_err("a redirect").status_code(), Some(302));
+    let link = LinkIssues::new(
+        V3LinkType::by_name("Blocks"),
+        V3IssueRef::by_key("A-1"),
+        V3IssueRef::by_key("A-2"),
+    );
+    let linked = client.v3().link_issues(&link).await;
+    assert_eq!(linked.expect_err("a redirect").status_code(), Some(307));
+    assert!(elsewhere.journal().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_download_follows_a_redirect_without_the_credential() {
+    let mock = JiraMock::start().await;
+    let elsewhere = JiraMock::start().await;
+    let step = Step::raw(302, b"", "text/html").header("Location", &elsewhere.url("/file"));
+    mock.stub("GET", "/rest/api/3/attachment/content/1", step)
+        .await;
+    elsewhere
+        .stub("GET", "/file", Step::raw(200, b"data", "image/png"))
+        .await;
+
+    let content = client_for(&mock).v3().download_attachment("1").await;
+
+    assert_eq!(content.expect("the file"), b"data");
+    let followed = elsewhere.journal().await.remove(0);
+    assert!(!followed.headers.contains_key("authorization"));
 }

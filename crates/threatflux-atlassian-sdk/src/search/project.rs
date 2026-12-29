@@ -84,7 +84,7 @@ impl ProjectSearchPage {
             return None;
         }
         let served = u64::try_from(self.values.len()).unwrap_or(u64::MAX);
-        let next = self.start_at.unwrap_or(0).saturating_add(served);
+        let next = self.start_at?.saturating_add(served);
         match self.total {
             Some(total) if next >= total => None,
             _ => Some(next),

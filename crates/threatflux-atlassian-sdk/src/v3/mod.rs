@@ -64,12 +64,11 @@
 //! exists, so a document this crate could read but could not have built is
 //! refused locally instead of by Jira.
 //!
-//! Three methods carry rich text, and
-//! [`AdfDocument::validate`](crate::adf::AdfDocument::validate) gates all three
-//! -- [`JiraV3::create_issue`]'s description, [`JiraV3::add_comment`]'s body and
-//! [`JiraV3::update_issue_description`]. A gate that holds on two of them is not
-//! a gate: an `Unknown` node exists precisely so an unmodelled `table` or
-//! `mediaSingle` survives a *read*, and letting one back out through whichever
+//! [`AdfDocument::validate`](crate::adf::AdfDocument::validate) gates every typed
+//! member that carries rich text: descriptions, comments, worklogs, and the
+//! comments on a link or a transition. A gate that holds on all but one of them is
+//! not a gate: an `Unknown` node exists precisely so an unmodelled `extension` or
+//! `layoutSection` survives a *read*, and letting one back out through whichever
 //! write path was added last would serialize an arbitrary caller-supplied value
 //! into a request body as JSON structure.
 //!
@@ -122,8 +121,8 @@ mod project;
 mod property;
 
 pub use bulk::{
-    BulkProgress, BulkTask, BulkTransitions, RegisteredWebhooks, Webhook, WebhookDetails,
-    WebhookExpiry, WebhookRegistration, WorkflowTransitions, MAX_BULK_ISSUES,
+    BulkProgress, BulkTask, BulkTransitionQuery, BulkTransitions, RegisteredWebhooks, Webhook,
+    WebhookDetails, WebhookExpiry, WebhookRegistration, WorkflowTransitions, MAX_BULK_ISSUES,
 };
 pub use collaboration::{
     Attachment, AttachmentSettings, CreatedRemoteLink, LinkIssues, RemoteApplication, RemoteIcon,
@@ -138,8 +137,8 @@ pub use issue::{
     ArchiveResult, BulkChangelogs, BulkCreateError, BulkCreated, ChangeItem, Changelog,
     CreateMetaFields, CreateMetaIssueTypes, EditMeta, EditOptions, ElementErrors, FetchChangelogs,
     FetchIssues, FetchedIssues, FieldMetadata, FieldSchema, IssueChangelog, IssueFetchError,
-    IssueTypeDetails, Notification, Recipients, TransitionRequest, V3Transition, MAX_BULK_CREATE,
-    MAX_BULK_FETCH,
+    IssueTypeDetails, Notification, Recipients, TransitionRequest, V3Transition,
+    DEFAULT_BULK_FETCH, MAX_BULK_CREATE, MAX_BULK_FETCH,
 };
 pub use model::{
     V3CreateIssueFields, V3CreateIssueRequest, V3CreatedIssue, V3GetIssueOptions, V3Issue,
@@ -1128,7 +1127,7 @@ mod tests {
     // ------------------------------------------------- the write gate, per path
 
     /// A document this crate could never have built: `version` 9, and a
-    /// `mediaSingle` node it deliberately does not model.
+    /// `mediaSingle` node without the picture it has to hold.
     ///
     /// [`AdfDocument::validate`] rejects both, so no typed write path can emit
     /// it -- which is what makes it the right probe for a hole *around* the
@@ -1190,8 +1189,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_unmodelled_adf_node_is_refused_on_every_v3_write_path() {
-        // `mediaSingle` is one of the node types this crate deliberately does
-        // not model, so that a human-edited description survives a read intact.
+        // A `mediaSingle` without its picture is not one this crate can write, so
+        // it is kept as it came and a human-edited description survives a read.
         // The document below therefore *parses*, which is the point -- and it is
         // exactly what must never reach a request body, because emitting it
         // serializes an arbitrary caller-supplied value as JSON structure.

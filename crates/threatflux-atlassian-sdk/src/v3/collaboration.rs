@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::{JiraV3, V3AddCommentRequest, V3Comment, V3IssueRef, V3User, V3Visibility};
 use crate::adf::RichText;
 use crate::client::{Idempotency, TransportRequest};
-use crate::error::Result;
+use crate::error::{AtlassianError, Result};
 use crate::rest::{id_as_text, next_offset, null_as_default, set_rich_text};
 
 /// Who watches an issue.
@@ -131,8 +131,7 @@ impl WorklogPage {
     /// The offset of the next page, or `None` once every worklog was read.
     #[must_use]
     pub fn next_start_at(&self) -> Option<u64> {
-        let start = self.start_at.unwrap_or_default();
-        next_offset(start, self.worklogs.len(), self.total, None)
+        next_offset(self.start_at, self.worklogs.len(), self.total, None)
     }
 }
 
@@ -532,15 +531,15 @@ impl WorklogOptions {
     }
 }
 
-/// Time to log, or a change to a worklog. Set one of the two time members.
+/// Time to log, or a change to a worklog.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct WorklogRequest {
-    /// When the work started, as `2026-01-17T12:34:00.000+0000`. Now by default.
+    /// When the work started, as `2026-01-17T12:34:00.000+0000`. Required to log time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started: Option<String>,
-    /// Time spent, such as `3h 20m`.
+    /// Time spent, such as `3h 20m`. Logging time takes this or the seconds, not both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_spent: Option<String>,
     /// Time spent, in seconds.
@@ -703,6 +702,21 @@ impl V3LinkType {
 }
 
 impl WorklogRequest {
+    /// Refuses a request that cannot create a worklog.
+    fn check_new(&self) -> Result<()> {
+        if self.started.is_none() {
+            return Err(AtlassianError::validation(
+                "logging time needs the time the work started",
+            ));
+        }
+        if self.time_spent.is_some() == self.time_spent_seconds.is_some() {
+            return Err(AtlassianError::validation(
+                "logging time takes either time_spent or time_spent_seconds",
+            ));
+        }
+        Ok(())
+    }
+
     /// The request body, with the comment normalized to ADF.
     fn body(&self) -> Result<Value> {
         let mut body = serde_json::to_value(self)?;
@@ -731,12 +745,12 @@ impl JiraV3<'_> {
     /// Replaces the body of a comment. `PUT
     /// /rest/api/3/issue/{issue}/comment/{comment_id}`.
     ///
-    /// A comment that has a [`visibility`](V3AddCommentRequest::visibility) keeps it
-    /// only if the request names it again.
+    /// Name the [`visibility`](V3AddCommentRequest::visibility) again when the comment
+    /// has one, so that an edit cannot widen who sees it.
     ///
     /// # Errors
     ///
-    /// [`AtlassianError::Validation`](crate::AtlassianError::Validation) if the body is empty or cannot be written, before anything is sent. Otherwise whatever the transport returns.
+    /// [`AtlassianError::Validation`] if the body is empty or cannot be written, before anything is sent. Otherwise whatever the transport returns.
     pub async fn update_comment(
         &self,
         issue: &str,
@@ -782,20 +796,23 @@ impl JiraV3<'_> {
             .await
     }
 
-    /// Adds a watcher to an issue, the caller with `None`. `POST
-    /// /rest/api/3/issue/{issue}/watchers`.
+    /// Adds a watcher to an issue, the caller with `None`.
+    /// `POST /rest/api/3/issue/{issue}/watchers`.
     ///
     /// # Errors
     ///
     /// Whatever the transport returns.
     pub async fn add_watcher(&self, issue: &str, account_id: Option<&str>) -> Result<()> {
+        // The body is the account id itself, as a JSON string.
         let body = json!(account_id);
         let segments = ["rest", "api", "3", "issue", issue, "watchers"];
+        let request = TransportRequest::new(Method::POST, &segments, Idempotency::UnsafeWrite);
         self.transport
-            .apply(
-                TransportRequest::new(Method::POST, &segments, Idempotency::UnsafeWrite)
-                    .json(&body),
-            )
+            .apply(if account_id.is_some() {
+                request.json(&body)
+            } else {
+                request
+            })
             .await
     }
 
@@ -895,7 +912,7 @@ impl JiraV3<'_> {
     ///
     /// # Errors
     ///
-    /// [`AtlassianError::Validation`](crate::AtlassianError::Validation) if the comment cannot be written, before anything is sent. Otherwise whatever the transport returns.
+    /// [`AtlassianError::Validation`] if the start is missing, if not exactly one of the time members is set, or if the comment cannot be written, before anything is sent. Otherwise whatever the transport returns.
     pub async fn add_worklog(
         &self,
         issue: &str,
@@ -903,7 +920,10 @@ impl JiraV3<'_> {
         options: &WorklogOptions,
     ) -> Result<Worklog> {
         let query = options.pairs();
-        let body = worklog.body()?;
+        let body = {
+            worklog.check_new()?;
+            worklog.body()?
+        };
         let segments = ["rest", "api", "3", "issue", issue, "worklog"];
         self.transport
             .store(
@@ -918,7 +938,7 @@ impl JiraV3<'_> {
     ///
     /// # Errors
     ///
-    /// [`AtlassianError::Validation`](crate::AtlassianError::Validation) if the comment cannot be written, before anything is sent. Otherwise whatever the transport returns.
+    /// [`AtlassianError::Validation`] if the comment cannot be written, before anything is sent. Otherwise whatever the transport returns.
     pub async fn update_worklog(
         &self,
         issue: &str,
@@ -965,7 +985,7 @@ impl JiraV3<'_> {
     ///
     /// # Errors
     ///
-    /// [`AtlassianError::Validation`](crate::AtlassianError::Validation) if the comment cannot be written, before anything is sent. Otherwise whatever the transport returns.
+    /// [`AtlassianError::Validation`] if the comment cannot be written, before anything is sent. Otherwise whatever the transport returns.
     pub async fn link_issues(&self, link: &LinkIssues) -> Result<()> {
         let body = {
             let mut body = serde_json::to_value(link)?;
@@ -1035,14 +1055,18 @@ impl JiraV3<'_> {
         Ok(reply.issue_link_types)
     }
 
-    /// Adds a kind of link to the site, by name, inward text and outward text. `POST
-    /// /rest/api/3/issueLinkType`.
+    /// Adds a kind of link to the site. `POST /rest/api/3/issueLinkType`.
     ///
     /// # Errors
     ///
     /// Whatever the transport returns.
-    pub async fn create_link_type(&self, link_type: &V3LinkType) -> Result<V3LinkType> {
-        let body = serde_json::to_value(link_type)?;
+    pub async fn create_link_type(
+        &self,
+        name: &str,
+        inward: &str,
+        outward: &str,
+    ) -> Result<V3LinkType> {
+        let body = json!({ "name": name, "inward": inward, "outward": outward });
         let segments = ["rest", "api", "3", "issueLinkType"];
         self.transport
             .store(
@@ -1069,7 +1093,7 @@ impl JiraV3<'_> {
             .await
     }
 
-    /// Deletes a kind of link, and every link of that kind. `DELETE
+    /// Deletes a kind of link from the site. `DELETE
     /// /rest/api/3/issueLinkType/{link_type_id}`.
     ///
     /// # Errors

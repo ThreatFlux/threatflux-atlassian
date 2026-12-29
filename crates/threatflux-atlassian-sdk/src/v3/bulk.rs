@@ -108,6 +108,50 @@ pub struct BulkTransitions {
     pub other: BTreeMap<String, Value>,
 }
 
+/// Which page of transitions to read. Set one of the two at most.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BulkTransitionQuery {
+    /// The page after this cursor, from [`BulkTransitions::starting_after`].
+    pub starting_after: Option<String>,
+    /// The page before this cursor, from [`BulkTransitions::ending_before`].
+    pub ending_before: Option<String>,
+}
+
+impl BulkTransitionQuery {
+    /// Options that send no parameter.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets [`starting_after`](Self::starting_after).
+    #[must_use]
+    pub fn with_starting_after(mut self, starting_after: impl Into<String>) -> Self {
+        self.starting_after = Some(starting_after.into());
+        self
+    }
+
+    /// Sets [`ending_before`](Self::ending_before).
+    #[must_use]
+    pub fn with_ending_before(mut self, ending_before: impl Into<String>) -> Self {
+        self.ending_before = Some(ending_before.into());
+        self
+    }
+
+    /// The query parameters these options describe.
+    pub(crate) fn pairs(&self) -> Vec<(&'static str, String)> {
+        let mut pairs = Vec::new();
+        if let Some(value) = &self.starting_after {
+            pairs.push(("startingAfter", value.clone()));
+        }
+        if let Some(value) = &self.ending_before {
+            pairs.push(("endingBefore", value.clone()));
+        }
+        pairs
+    }
+}
+
 /// The transitions of the issues that share a workflow.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -375,14 +419,26 @@ impl JiraV3<'_> {
             .await
     }
 
-    /// Lists the transitions a set of issues can go through together. `GET
-    /// /rest/api/3/bulk/issues/transition`.
+    /// Lists the transitions a set of issues can go through together, 50 workflows at a
+    /// time. `GET /rest/api/3/bulk/issues/transition`.
+    ///
+    /// The issues travel in the address, and Atlassian refuses an address over 8,192
+    /// characters, so a long list has to be split.
     ///
     /// # Errors
     ///
-    /// Whatever the transport returns.
-    pub async fn list_bulk_transitions(&self, issues: &[&str]) -> Result<BulkTransitions> {
-        let query = [("issueIdsOrKeys", issues.join(","))];
+    /// [`AtlassianError::Validation`](crate::AtlassianError::Validation) if the number of issues is out of range, before anything is sent. Otherwise whatever the transport returns.
+    pub async fn list_bulk_transitions(
+        &self,
+        issues: &[&str],
+        options: &BulkTransitionQuery,
+    ) -> Result<BulkTransitions> {
+        let query = {
+            check_count("issues", issues.len(), MAX_BULK_ISSUES)?;
+            let mut query = options.pairs();
+            query.push(("issueIdsOrKeys", issues.join(",")));
+            query
+        };
         let segments = ["rest", "api", "3", "bulk", "issues", "transition"];
         self.transport
             .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))

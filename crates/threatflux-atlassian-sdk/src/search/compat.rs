@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::json;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::{is_unbounded_jql, SearchRequestError, DEFAULT_MAX_PAGES, MAX_RESULTS_CEILING};
 use crate::client::{preview, AtlassianClient, Idempotency, TransportRequest};
@@ -144,9 +144,15 @@ impl AtlassianClient {
         let window = self.walk_issues(jql, start_at, max_results).await?;
         let total = match window.exact_total {
             Some(total) => total,
-            None => usize::try_from(self.approximate_issue_count(jql).await?)
-                .unwrap_or(usize::MAX)
-                .max(window.seen),
+            // There is at least one more match, or the walk would have reached the
+            // end. That floor stands in for a count that fails, because the issues
+            // themselves are already here.
+            None => self
+                .approximate_issue_count(jql)
+                .await
+                .inspect_err(|error| warn!("Counting the matches failed: {error}"))
+                .map_or(0, |count| usize::try_from(count).unwrap_or(usize::MAX))
+                .max(window.seen.saturating_add(1)),
         };
 
         info!(
@@ -256,6 +262,15 @@ impl AtlassianClient {
                 .await?;
 
             let served = page.values.len();
+            // A server that ignores the offset serves its first page forever.
+            if let (Some(first), Some(known)) = (page.values.first(), projects.first()) {
+                if first.id == known.id {
+                    return Err(AtlassianError::jira_api(
+                        "Jira served the first page of projects again",
+                        None,
+                    ));
+                }
+            }
             projects.extend(page.values);
             let reached_total = page
                 .total
@@ -480,19 +495,38 @@ mod tests {
         assert_eq!(tokens, [Value::Null, json!("t1"), json!("t2")]);
     }
 
+    /// The reply carried a token for another page, so a total equal to what was
+    /// seen would tell a caller that pages by offset to stop too early.
     #[tokio::test]
-    async fn an_approximate_total_is_never_below_what_was_seen() {
+    async fn a_total_says_there_is_more_even_if_the_count_is_low_or_fails() {
+        for count in [
+            Step::json(200, &json!({"count": 0})),
+            Step::json(403, &json!({})),
+        ] {
+            let mock = JiraMock::start().await;
+            mock.stub("POST", SEARCH, page(1..3, Some("t1"))).await;
+            mock.stub("POST", COUNT, count).await;
+
+            let result = client_for(&mock)
+                .search_issues("project = KAN", 0, 2)
+                .await
+                .expect("the search succeeds");
+
+            assert_eq!(result.issues.len(), 2);
+            assert_eq!(result.total, 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_ignores_the_project_offset_is_an_error_and_not_a_loop() {
         let mock = JiraMock::start().await;
-        mock.stub("POST", SEARCH, page(1..3, Some("t1"))).await;
-        mock.stub("POST", COUNT, Step::json(200, &json!({"count": 0})))
-            .await;
+        let body = json!({"values": [{"id": "1", "key": "KAN", "name": "Kanban"}]});
+        mock.stub("GET", PROJECTS, Step::json(200, &body)).await;
 
-        let result = client_for(&mock)
-            .search_issues("project = KAN", 0, 2)
-            .await
-            .expect("the search succeeds");
+        let error = client_for(&mock).get_projects().await.expect_err("no end");
 
-        assert_eq!(result.total, 2);
+        assert!(error.to_string().contains("again"), "{error}");
+        mock.assert_call_count("GET", PROJECTS, 2).await;
     }
 
     #[tokio::test]

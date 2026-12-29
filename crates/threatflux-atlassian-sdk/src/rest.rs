@@ -84,9 +84,15 @@ where
 
 /// The offset after a page of `len` items at `start`, or `None` at the end.
 ///
-/// An empty page always ends the list, so a loop over this cannot run forever.
-pub fn next_offset(start: u64, len: usize, total: Option<u64>, last: Option<bool>) -> Option<u64> {
-    let next = start.saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
+/// An empty page ends the list, and so does one that does not say where it starts:
+/// counting that one from 0 would send a caller back to the same page forever.
+pub fn next_offset(
+    start: Option<u64>,
+    len: usize,
+    total: Option<u64>,
+    last: Option<bool>,
+) -> Option<u64> {
+    let next = start?.saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
     let finished = len == 0 || last.unwrap_or_else(|| total.is_some_and(|total| next >= total));
     (!finished).then_some(next)
 }
@@ -115,8 +121,8 @@ pub struct OffsetPage<T> {
     #[serde(default, deserialize_with = "null_as_default")]
     pub values: Vec<T>,
     /// Offset of the first item on this page.
-    #[serde(default)]
-    pub start_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<u64>,
     /// The page size Atlassian applied, which can be lower than the one asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_results: Option<u64>,
@@ -167,6 +173,8 @@ mod tests {
             ),
             (json!({"startAt": 4, "isLast": false, "values": []}), None),
             (json!({"startAt": 0, "values": [1]}), Some(1)),
+            // Without an offset the next one is unknown, not 1.
+            (json!({"isLast": false, "values": [1]}), None),
         ] {
             assert_eq!(next(page.clone()), expected, "{page}");
         }
