@@ -30,12 +30,15 @@
 //! [`AtlassianError::from`] names the failure kind explicitly.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
 
 use reqwest::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::error;
 use url::Url;
+
+use crate::retry::parse_retry_after;
 
 /// Result type alias for SDK operations
 pub type Result<T> = std::result::Result<T, AtlassianError>;
@@ -90,6 +93,17 @@ pub struct ResponseDiagnostics {
     /// Captured from the response head before the body is consumed, which is the
     /// only point at which it is still reachable.
     pub retry_after: Option<String>,
+    /// `RateLimit-Reason`: which limit a 429 ran into, bounded.
+    ///
+    /// Jira documents `jira-quota-global-based`, `jira-quota-tenant-based`,
+    /// `jira-burst-based` and `jira-per-issue-on-write`.
+    pub rate_limit_reason: Option<String>,
+    /// `X-RateLimit-Limit`: requests the current window admits.
+    pub rate_limit_limit: Option<u64>,
+    /// `X-RateLimit-Remaining`: requests left in the current window.
+    pub rate_limit_remaining: Option<u64>,
+    /// `X-RateLimit-Reset` as sent, bounded: an ISO 8601 timestamp.
+    pub rate_limit_reset: Option<String>,
     /// Body length: the declared `Content-Length` when the body was not read, the
     /// length actually read when it was.
     pub body_bytes: Option<u64>,
@@ -110,7 +124,7 @@ impl ResponseDiagnostics {
     /// Longest response body retained under [`DiagnosticsPolicy::IncludeBody`], in characters.
     pub const BODY_LIMIT: usize = 4096;
 
-    /// Longest `Retry-After` value retained, in characters.
+    /// Longest `Retry-After` or rate-limit header value retained, in characters.
     const RETRY_AFTER_LIMIT: usize = 64;
 
     /// Longest single server-supplied error message retained, in characters.
@@ -138,12 +152,33 @@ impl ResponseDiagnostics {
         }
     }
 
+    /// How long the server asked callers to wait, counted from now.
+    ///
+    /// Reads [`retry_after`](Self::retry_after) in either form HTTP allows, a
+    /// number of seconds or a date. A date that has passed is a zero wait, and a
+    /// value in neither form is `None`.
+    pub fn retry_after_delay(&self) -> Option<Duration> {
+        self.retry_after
+            .as_deref()
+            .and_then(|value| parse_retry_after(value, SystemTime::now()))
+    }
+
     /// Builds the record `policy` allows from a captured head and an optional body.
     fn capture(meta: &ResponseMeta, body: Option<&str>, policy: DiagnosticsPolicy) -> Self {
         let mut diagnostics = Self {
             status: Some(meta.status),
             retry_after: meta
                 .retry_after
+                .as_deref()
+                .map(|value| bounded(value, Self::RETRY_AFTER_LIMIT)),
+            rate_limit_reason: meta
+                .rate_limit_reason
+                .as_deref()
+                .map(|value| bounded(value, Self::RETRY_AFTER_LIMIT)),
+            rate_limit_limit: meta.rate_limit_limit,
+            rate_limit_remaining: meta.rate_limit_remaining,
+            rate_limit_reset: meta
+                .rate_limit_reset
                 .as_deref()
                 .map(|value| bounded(value, Self::RETRY_AFTER_LIMIT)),
             body_bytes: body.map_or(meta.content_length, |read| {
@@ -173,20 +208,36 @@ impl ResponseDiagnostics {
         diagnostics
     }
 
-    /// Reads the bounded `errorMessages` array out of a Jira error document.
+    /// Reads the bounded general messages out of an Atlassian error document.
+    ///
+    /// Each product spells them its own way: Jira has an `errorMessages` array,
+    /// Service Management one `errorMessage`, Confluence v2 an `errors` array of
+    /// titled objects, and Confluence v1 one `message`.
     fn read_error_messages(document: &Value) -> Vec<String> {
-        document
+        let listed = document
             .get("errorMessages")
             .and_then(Value::as_array)
-            .map(|messages| {
-                messages
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .take(Self::MESSAGE_COUNT_LIMIT)
-                    .map(|message| bounded(message, Self::MESSAGE_LIMIT))
-                    .collect()
-            })
-            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        let titled = document
+            .get("errors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(|error| ["title", "detail"].map(|member| error.get(member)))
+            .filter_map(|member| member.and_then(Value::as_str));
+        let single = ["errorMessage", "message"]
+            .into_iter()
+            .filter_map(|member| document.get(member).and_then(Value::as_str));
+
+        listed
+            .chain(titled)
+            .chain(single)
+            .filter(|message| !message.is_empty())
+            .take(Self::MESSAGE_COUNT_LIMIT)
+            .map(|message| bounded(message, Self::MESSAGE_LIMIT))
+            .collect()
     }
 
     /// Reads the bounded `errors` object out of a Jira error document.
@@ -232,6 +283,14 @@ pub(crate) struct ResponseMeta {
     status: u16,
     /// The `Retry-After` header exactly as sent, when it is representable as text.
     retry_after: Option<String>,
+    /// The `RateLimit-Reason` header.
+    rate_limit_reason: Option<String>,
+    /// The `X-RateLimit-Limit` header.
+    rate_limit_limit: Option<u64>,
+    /// The `X-RateLimit-Remaining` header.
+    rate_limit_remaining: Option<u64>,
+    /// The `X-RateLimit-Reset` header.
+    rate_limit_reset: Option<String>,
     /// The declared `Content-Length`, when the response carried one.
     content_length: Option<u64>,
 }
@@ -239,13 +298,22 @@ pub(crate) struct ResponseMeta {
 impl ResponseMeta {
     /// Reads everything worth keeping off `response` without consuming it.
     pub(crate) fn capture(response: &Response) -> Self {
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let number = |name: &str| header(name).and_then(|value| value.trim().parse().ok());
+
         Self {
             status: response.status().as_u16(),
-            retry_after: response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
+            retry_after: header("retry-after"),
+            rate_limit_reason: header("ratelimit-reason"),
+            rate_limit_limit: number("x-ratelimit-limit"),
+            rate_limit_remaining: number("x-ratelimit-remaining"),
+            rate_limit_reset: header("x-ratelimit-reset"),
             content_length: response.content_length(),
         }
     }
@@ -322,15 +390,27 @@ impl FailureContext {
             },
             (FailureShape::JiraRest, 403) => AtlassianError::PermissionDenied {
                 message: "Insufficient permissions for this operation".to_string(),
+                diagnostics: Some(Box::new(diagnostics)),
             },
             (FailureShape::RemoteMcp, 403) => AtlassianError::PermissionDenied {
                 message: "Insufficient permissions for Atlassian resources".to_string(),
+                diagnostics: Some(Box::new(diagnostics)),
             },
             (FailureShape::JiraRest, 404) => AtlassianError::NotFound {
                 message: "Resource not found".to_string(),
+                diagnostics: Some(Box::new(diagnostics)),
             },
             (_, 429) => AtlassianError::RateLimit {
-                message: "Rate limit exceeded".to_string(),
+                message: diagnostics.retry_after_delay().map_or_else(
+                    || "Rate limit exceeded".to_string(),
+                    |delay| {
+                        format!(
+                            "Rate limit exceeded; retry after {} seconds",
+                            delay.as_secs()
+                        )
+                    },
+                ),
+                diagnostics: Some(Box::new(diagnostics)),
             },
             (FailureShape::JiraRest, _) => AtlassianError::JiraApi {
                 message,
@@ -478,6 +558,11 @@ pub enum AtlassianError {
     NotFound {
         /// Description of the missing resource
         message: String,
+        /// What the failing response was allowed to say about itself.
+        ///
+        /// Boxed so that the diagnostics do not widen every `Result` in the crate.
+        #[serde(default)]
+        diagnostics: Option<Box<ResponseDiagnostics>>,
     },
 
     /// Permission denied errors
@@ -485,6 +570,11 @@ pub enum AtlassianError {
     PermissionDenied {
         /// Explanation for the denied access
         message: String,
+        /// What the failing response was allowed to say about itself.
+        ///
+        /// Boxed so that the diagnostics do not widen every `Result` in the crate.
+        #[serde(default)]
+        diagnostics: Option<Box<ResponseDiagnostics>>,
     },
 
     /// Rate limiting errors
@@ -492,6 +582,13 @@ pub enum AtlassianError {
     RateLimit {
         /// Rate limit error message
         message: String,
+        /// What the failing response was allowed to say about itself, including how
+        /// long to wait and which limit was reached. See
+        /// [`AtlassianError::retry_after`].
+        ///
+        /// Boxed so that the diagnostics do not widen every `Result` in the crate.
+        #[serde(default)]
+        diagnostics: Option<Box<ResponseDiagnostics>>,
     },
 
     /// Field validation errors for Jira operations
@@ -611,24 +708,56 @@ impl AtlassianError {
     }
 
     /// Get the HTTP status code if available
-    pub const fn status_code(&self) -> Option<u16> {
+    ///
+    /// Any error that came from a response has one. An error built without a
+    /// response, such as a local validation failure, does not.
+    pub fn status_code(&self) -> Option<u16> {
         match self {
-            Self::Http { status_code, .. } => *status_code,
-            _ => None,
+            Self::Http {
+                status_code: Some(code),
+                ..
+            } => Some(*code),
+            _ => self
+                .diagnostics()
+                .and_then(|diagnostics| diagnostics.status),
         }
+    }
+
+    /// How long the server asked callers to wait before trying again, from now.
+    ///
+    /// Taken from the `Retry-After` header of the failing response, whatever its
+    /// status. A write is never repeated by this crate, so a caller that wants to
+    /// repeat one after a 429 waits this long first.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use threatflux_atlassian_sdk::AtlassianError;
+    ///
+    /// fn pause(error: &AtlassianError) -> Option<Duration> {
+    ///     matches!(error, AtlassianError::RateLimit { .. })
+    ///         .then(|| error.retry_after().unwrap_or(Duration::from_secs(30)))
+    /// }
+    /// # assert_eq!(pause(&AtlassianError::validation("x")), None);
+    /// ```
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.diagnostics()
+            .and_then(ResponseDiagnostics::retry_after_delay)
     }
 
     /// What the failing response was allowed to say about itself, if this error
     /// came from one.
     ///
-    /// Present on the three variants a response body used to be interpolated into.
-    /// The typed 403, 404, and 429 mappings carry a constant message and never
-    /// carried response text, so there is nothing to record on them.
+    /// Present on every variant an HTTP response maps to. An issue that was created
+    /// and could not be read back reports the read that failed.
     pub fn diagnostics(&self) -> Option<&ResponseDiagnostics> {
         match self {
             Self::Http { diagnostics, .. }
             | Self::Authentication { diagnostics, .. }
-            | Self::JiraApi { diagnostics, .. } => diagnostics.as_deref(),
+            | Self::JiraApi { diagnostics, .. }
+            | Self::NotFound { diagnostics, .. }
+            | Self::PermissionDenied { diagnostics, .. }
+            | Self::RateLimit { diagnostics, .. } => diagnostics.as_deref(),
+            Self::IssueCreatedUnread { cause, .. } => cause.diagnostics(),
             _ => None,
         }
     }
@@ -777,8 +906,33 @@ mod tests {
 
         let rate_limit_error = AtlassianError::RateLimit {
             message: "Rate limited".to_string(),
+            diagnostics: None,
         };
         assert!(rate_limit_error.is_retryable());
+    }
+
+    #[test]
+    fn every_products_error_document_yields_its_messages() {
+        let read = |document: Value| ResponseDiagnostics::read_error_messages(&document);
+
+        assert_eq!(
+            read(serde_json::json!({"errorMessages": ["a"], "errors": {"f": "x"}})),
+            ["a"]
+        );
+        assert_eq!(
+            read(serde_json::json!({"errors": [
+                {"status": 404, "code": "NOT_FOUND", "title": "Not Found", "detail": null}
+            ]})),
+            ["Not Found"]
+        );
+        assert_eq!(
+            read(serde_json::json!({"errorMessage": "No request type"})),
+            ["No request type"]
+        );
+        assert_eq!(
+            read(serde_json::json!({"statusCode": 400, "message": "Could not parse cql"})),
+            ["Could not parse cql"]
+        );
     }
 
     #[test]
@@ -1353,28 +1507,21 @@ mod diagnostics_tests {
     }
 
     #[test]
-    fn only_the_variants_that_once_carried_response_text_are_diagnosed() {
+    fn every_error_that_came_from_a_response_is_diagnosed() {
         let site = FailureContext::new(
             FailureShape::JiraRest,
             "Probe",
             DiagnosticsPolicy::MetadataOnly,
         );
 
-        assert!(site
-            .build(500, ResponseDiagnostics::default())
-            .diagnostics()
-            .is_some());
-        assert!(site
-            .build(401, ResponseDiagnostics::default())
-            .diagnostics()
-            .is_some());
-        // 403, 404 and 429 map onto a constant message that never carried response
-        // text, so there is nothing to record on them. E1 revisits 429 when
-        // `RateLimit` gains a parsed `retry_after`.
-        assert!(site
-            .build(429, ResponseDiagnostics::default())
-            .diagnostics()
-            .is_none());
+        for status in [401, 403, 404, 429, 500] {
+            assert!(
+                site.build(status, ResponseDiagnostics::default())
+                    .diagnostics()
+                    .is_some(),
+                "{status}"
+            );
+        }
         assert!(AtlassianError::parse("bad json").diagnostics().is_none());
         assert!(AtlassianError::http("no response", None)
             .diagnostics()
@@ -1425,10 +1572,6 @@ mod diagnostics_tests {
 
         assert!(matches!(error, AtlassianError::JiraApi { .. }));
         assert!(!error.is_retryable());
-        assert_eq!(
-            error.status_code(),
-            None,
-            "`status_code` only reads the `Http` variant"
-        );
+        assert_eq!(error.status_code(), Some(500));
     }
 }

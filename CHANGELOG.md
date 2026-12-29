@@ -9,7 +9,19 @@ the notes of its GitHub Release.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `AtlassianError::RateLimit`, `NotFound` and `PermissionDenied` gained a `diagnostics` member, as
+  `Http`, `Authentication` and `JiraApi` already have. A pattern that names every member needs `..`, and code that
+  builds one of these variants sets `diagnostics: None`.
+- `AtlassianError::status_code` answers for every error that came from a response, not only for `Http`. It is no longer
+  a `const fn`.
+
 ### Added
+
+- Rate-limit detail on errors. `AtlassianError::retry_after` gives the wait the server asked for, and
+  `ResponseDiagnostics` records `RateLimit-Reason`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+  `X-RateLimit-Reset`.
 
 - `AtlassianClient::search_projects` sends `ProjectSearchQuery` to paged project search, and
   `ProjectSearchPage::next_start_at` gives the next offset.

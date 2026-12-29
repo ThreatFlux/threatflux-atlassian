@@ -5,7 +5,9 @@ use std::time::Duration;
 use serde_json::json;
 use threatflux_atlassian_sdk::search::{SearchIssue, SearchRequest};
 use threatflux_atlassian_sdk::v3::IssuePropertyKey;
-use threatflux_atlassian_sdk::{AtlassianClient, AtlassianConfig, AtlassianError, HostPolicy};
+use threatflux_atlassian_sdk::{
+    AtlassianClient, AtlassianConfig, AtlassianError, DiagnosticsPolicy, HostPolicy,
+};
 use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
 
 fn client(mock: &JiraMock, retries: u32) -> AtlassianClient {
@@ -76,6 +78,71 @@ async fn a_read_with_a_long_server_delay_surfaces_the_original_response() {
     let error = client(&mock, 3).get_issue("TEST-1").await.unwrap_err();
     assert!(matches!(error, AtlassianError::RateLimit { .. }));
     assert_eq!(mock.journal().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_write_says_which_limit_it_hit_and_how_long_to_wait() {
+    let mock = JiraMock::start().await;
+    mock.stub(
+        "PUT",
+        "/rest/api/2/issue/TEST-1/assignee",
+        Step::status(429)
+            .header("Retry-After", "7")
+            .header("RateLimit-Reason", "jira-per-issue-on-write")
+            .header("X-RateLimit-Limit", "20")
+            .header("X-RateLimit-Remaining", "0")
+            .header("X-RateLimit-Reset", "2026-12-29T14:30:00Z"),
+    )
+    .await;
+
+    let error = client(&mock, 3)
+        .assign_issue("TEST-1", None)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.status_code(), Some(429));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+    assert!(
+        error.to_string().contains("retry after 7 seconds"),
+        "{error}"
+    );
+    let diagnostics = error.diagnostics().expect("a 429 records its head");
+    assert_eq!(
+        diagnostics.rate_limit_reason.as_deref(),
+        Some("jira-per-issue-on-write")
+    );
+    assert_eq!(diagnostics.rate_limit_limit, Some(20));
+    assert_eq!(diagnostics.rate_limit_remaining, Some(0));
+    assert_eq!(
+        diagnostics.rate_limit_reset.as_deref(),
+        Some("2026-12-29T14:30:00Z")
+    );
+    assert_eq!(mock.journal().await.len(), 1, "a write is never repeated");
+}
+
+#[tokio::test]
+async fn a_missing_and_a_forbidden_issue_keep_their_diagnostics() {
+    for status in [403, 404] {
+        let mock = JiraMock::start().await;
+        mock.stub(
+            "GET",
+            "/rest/api/2/issue/TEST-1",
+            Step::json(status, &json!({"errorMessages": ["You cannot see this"]})),
+        )
+        .await;
+
+        let error = client(&mock, 0)
+            .with_diagnostics(DiagnosticsPolicy::JiraErrorFields)
+            .get_issue("TEST-1")
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.status_code(), Some(status));
+        assert_eq!(
+            error.diagnostics().and_then(|record| record.detail()),
+            Some("You cannot see this".to_string())
+        );
+    }
 }
 
 #[tokio::test]
