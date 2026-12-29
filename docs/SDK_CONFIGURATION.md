@@ -36,6 +36,7 @@ construction cannot smuggle a destination past it.
 | `JIRA_URL` | Yes | Parsed as a URL. HTTPS is required unconditionally; `JIRA_VERIFY_SSL` does not gate the scheme, and no environment can select the one policy that admits `http://`. |
 | `JIRA_USERNAME` | Yes* | Trimmed account email. A present but empty value is an error. |
 | `JIRA_API_TOKEN` | Yes* | Trimmed API token. A present but empty value is an error. |
+| `JIRA_AUTH_SCHEME` | No | `basic` (the default) or `bearer`. Under `bearer`, `JIRA_API_TOKEN` is sent as a bearer token and `JIRA_USERNAME` is not needed. Any other value is an error. |
 | `JIRA_TIMEOUT` | No | Unsigned integer seconds; an invalid value is an error. |
 | `JIRA_HOST_POLICY` | No | `atlassian-cloud` (the default) or `allowlist:<host>[,<host>]`. The `loopback` token is refused. An empty or unrecognized value is an error. |
 | `JIRA_VERIFY_SSL` | No | Read only in order to refuse a downgrade. A value meaning *disabled* is a hard configuration error; a value meaning *enabled* leaves the default in place. |
@@ -43,6 +44,23 @@ construction cannot smuggle a destination past it.
 <!-- END ENV_VARS -->
 
 \* `JIRA_USERNAME` and `JIRA_API_TOKEN` can each be supplied through their encrypted alternatives below.
+
+### Bearer tokens and the API gateway
+
+An unscoped API token authenticates with Basic on the site's own URL, which is what the variables above describe. Every
+other Cloud credential goes through Atlassian's gateway, `https://api.atlassian.com/ex/jira/<cloud-id>`:
+
+| Credential | `JIRA_URL` | `JIRA_AUTH_SCHEME` | `JIRA_USERNAME` |
+| --- | --- | --- | --- |
+| API token without scopes | `https://<site>.atlassian.net` | `basic` | Account email |
+| API token with scopes | Gateway | `basic` | Account email |
+| Service account API token | Gateway | `bearer` | Not needed |
+| OAuth 2.0 (3LO) access token | Gateway | `bearer` | Not needed |
+| Data Center personal access token | The deployment's URL | `bearer` | Not needed |
+
+In code, `AtlassianConfig::gateway_url(cloud_id)` builds the gateway URL and `AtlassianConfig::bearer(url, token)` the
+configuration. `AtlassianClient::with_bearer_token` replaces the token on a client once it has been refreshed. The one
+gateway URL reaches Jira and Confluence: the client switches the product prefix for Confluence requests.
 
 ### What the environment may not relax
 

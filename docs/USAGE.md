@@ -36,6 +36,7 @@ Required environment variables:
 
 Optional environment variables:
 
+- `JIRA_AUTH_SCHEME` (`basic` by default; `bearer` sends `JIRA_API_TOKEN` as a bearer token and needs no username)
 - `JIRA_TIMEOUT` (60 seconds by default)
 - `JIRA_HOST_POLICY` (`atlassian-cloud` by default; `allowlist:<host>[,<host>]` for Data Center; `loopback` is refused)
 - `JIRA_VERIFY_SSL` (`true`; only values meaning *enabled* are accepted, and one meaning *disabled* is a hard error)

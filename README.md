@@ -75,8 +75,9 @@ The same source is compiled as [`quickstart.rs`](crates/threatflux-atlassian-sdk
 cargo run -p threatflux-atlassian-sdk --example quickstart
 ```
 
-`AtlassianClient` sends Basic authentication using the account email and API token to Jira REST API v2 under
-`JIRA_URL`. Atlassian recommends this form of authentication for personal scripts, bots, and other ad-hoc calls; review
+`AtlassianClient` sends Basic authentication using the account email and API token to the REST APIs under
+`JIRA_URL`. OAuth access tokens, service account tokens and API tokens with scopes work as well; see the
+[SDK configuration reference](docs/SDK_CONFIGURATION.md#bearer-tokens-and-the-api-gateway). Atlassian recommends this form of authentication for personal scripts, bots, and other ad-hoc calls; review
 their [Basic auth guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/) before
 shipping a distributable integration.
 
@@ -104,6 +105,7 @@ and [project endpoint deprecation notice](https://developer.atlassian.com/cloud/
 | `JIRA_URL` | Required | Jira site URL. HTTPS is required unconditionally; nothing in the environment can relax it. |
 | `JIRA_USERNAME` | Required | Atlassian account email used in the Basic auth header. |
 | `JIRA_API_TOKEN` | Required | Atlassian API token; never use the account password. |
+| `JIRA_AUTH_SCHEME` | `basic` | `bearer` sends `JIRA_API_TOKEN` as a bearer token and needs no `JIRA_USERNAME`. |
 | `JIRA_TIMEOUT` | `60` seconds | Whole-request timeout. Invalid values return a configuration error. |
 | `JIRA_HOST_POLICY` | `atlassian-cloud` | Where the credential may be sent: `atlassian-cloud`, or `allowlist:<host>[,<host>]` for Data Center. The `loopback` token is refused. |
 | `JIRA_VERIFY_SSL` | `true` | Read only in order to refuse a downgrade: a value meaning *disabled* (`false`, `0`, `no`, `off`) is a hard configuration error. |

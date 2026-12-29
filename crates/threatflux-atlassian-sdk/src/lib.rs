@@ -86,10 +86,11 @@
 pub use adf::{AdfBlock, AdfDocument, AdfDocumentBuilder, AdfInline, AdfListItem, AdfMark};
 pub use auth::{AccessToken, AuthManager, AuthorizationResponse, McpAuthHandler, OAuthConfig};
 pub use client::AtlassianClient;
-pub use config::{AtlassianConfig, AtlassianConfigBuilder, HostPolicy};
+pub use config::{AtlassianConfig, AtlassianConfigBuilder, AuthScheme, HostPolicy};
 pub use error::{AtlassianError, DiagnosticsPolicy, ResponseDiagnostics, Result};
 pub use jql::{JqlBuilder, JqlError, JqlOrder};
 pub use oauth_timestamp::{OAuthTimestamp, ParseOAuthTimestampError};
+pub use raw::{ApiMethod, ApiRequest, ApiResponse};
 pub use remote_client::AtlassianRemoteClient;
 // Named rather than globbed: `types::*` below already claims the unqualified
 // namespace, and a glob here would make any future name collision between the
@@ -109,6 +110,7 @@ pub mod config;
 pub mod error;
 pub mod jql;
 mod oauth_timestamp;
+pub mod raw;
 pub mod remote_client;
 mod retry;
 pub mod search;

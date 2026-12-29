@@ -14,11 +14,19 @@ the notes of its GitHub Release.
 - **Breaking:** `AtlassianError::RateLimit`, `NotFound` and `PermissionDenied` gained a `diagnostics` member, as
   `Http`, `Authentication` and `JiraApi` already have. A pattern that names every member needs `..`, and code that
   builds one of these variants sets `diagnostics: None`.
+- **Breaking:** `AtlassianConfig` gained the public field `auth_scheme`. Code that builds the struct member by member
+  sets `auth_scheme: AuthScheme::Basic`; `new` and `builder` are unaffected.
 - `AtlassianError::status_code` answers for every error that came from a response, not only for `Http`. It is no longer
   a `const fn`.
 
 ### Added
 
+- `AtlassianClient::request` sends an `ApiRequest` to any endpoint, with the client's credentials, host policy, read
+  retries and error mapping. See the `raw` module.
+- Bearer authentication for REST, through `AuthScheme`, `AtlassianConfig::bearer`, the builder's `bearer_token`,
+  `AtlassianClient::with_bearer_token` and `JIRA_AUTH_SCHEME`. It covers OAuth access tokens, service account tokens and
+  Data Center personal access tokens.
+- `AtlassianConfig::gateway_url` builds the `api.atlassian.com` base URL that OAuth and scoped API tokens need.
 - Rate-limit detail on errors. `AtlassianError::retry_after` gives the wait the server asked for, and
   `ResponseDiagnostics` records `RateLimit-Reason`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
   `X-RateLimit-Reset`.

@@ -50,6 +50,7 @@ The CLI uses environment-based config by default (with optional CLI overrides):
 | `JIRA_URL`         | Jira base URL (for example `https://company.atlassian.net`) |
 | `JIRA_USERNAME`    | Jira account email/username                                 |
 | `JIRA_API_TOKEN`   | Jira API token                                              |
+| `JIRA_AUTH_SCHEME` | `basic` (default) or `bearer`, which needs no username       |
 | `JIRA_TIMEOUT`     | HTTP timeout in seconds (default: `60`)                      |
 | `JIRA_HOST_POLICY` | `atlassian-cloud` (default) or `allowlist:<host>[,<host>]`   |
 | `JIRA_VERIFY_SSL`  | Read only so a value meaning *disabled* is a hard error     |

@@ -7,6 +7,7 @@ use threatflux_atlassian_sdk::search::{SearchIssue, SearchRequest};
 use threatflux_atlassian_sdk::v3::IssuePropertyKey;
 use threatflux_atlassian_sdk::{
     AtlassianClient, AtlassianConfig, AtlassianError, DiagnosticsPolicy, HostPolicy,
+    ResponseDiagnostics,
 };
 use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
 
@@ -139,7 +140,7 @@ async fn a_missing_and_a_forbidden_issue_keep_their_diagnostics() {
 
         assert_eq!(error.status_code(), Some(status));
         assert_eq!(
-            error.diagnostics().and_then(|record| record.detail()),
+            error.diagnostics().and_then(ResponseDiagnostics::detail),
             Some("You cannot see this".to_string())
         );
     }

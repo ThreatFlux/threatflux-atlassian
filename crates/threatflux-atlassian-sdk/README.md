@@ -121,6 +121,7 @@ explicit configuration.
 | `JIRA_URL` | Yes | — | Site URL. HTTPS is required unconditionally; `verify_ssl` never gates the scheme. |
 | `JIRA_USERNAME` | Yes | — | Account email; plaintext takes precedence over its encrypted form. |
 | `JIRA_API_TOKEN` | Yes | — | API token; plaintext takes precedence over its encrypted form. |
+| `JIRA_AUTH_SCHEME` | No | `basic` | `bearer` sends `JIRA_API_TOKEN` as a bearer token and needs no `JIRA_USERNAME`. |
 | `JIRA_TIMEOUT` | No | `60` | Seconds; an invalid integer is an error. |
 | `JIRA_HOST_POLICY` | No | `atlassian-cloud` | `atlassian-cloud` or `allowlist:<host>[,<host>]`. The `loopback` token is refused. |
 | `JIRA_VERIFY_SSL` | No | `true` | Read only so that a value meaning *disabled* is a hard error. |

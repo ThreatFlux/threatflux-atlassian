@@ -3,19 +3,19 @@
 //! This module provides the main `AtlassianClient` for interacting with Jira APIs,
 //! including authentication, ticket operations, and project management.
 
-use crate::config::AtlassianConfig;
+use crate::config::{AtlassianConfig, AuthScheme};
 use crate::error::{
     map_error_response, AtlassianError, DiagnosticsPolicy, FailureContext, FailureShape, Result,
 };
 use crate::retry::read_retry_delay;
-use crate::secret::zeroize_string;
+use crate::secret::{zeroize_string, SecretString};
 use crate::types::{
     CreateIssueRequest, IssueTransition, IssueTransitionsResponse, JiraField, JiraIssue, JiraUser,
     Project, UpdateIssueRequest,
 };
 use crate::v3::JiraV3;
 use base64::prelude::*;
-use reqwest::header::HeaderValue;
+use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{multipart, Certificate, Client, ClientBuilder, Method, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,6 +30,9 @@ use url::Url;
 struct CreateIssueResponse {
     key: String,
 }
+
+/// First path segment of every Confluence route.
+const CONFLUENCE_CONTEXT: &str = "wiki";
 
 /// Longest prefix of a caller-supplied value that may reach a log line.
 const PREVIEW_LIMIT: usize = 48;
@@ -91,22 +94,20 @@ pub(crate) struct TransportRequest<'a> {
     method: Method,
     segments: &'a [&'a str],
     idempotency: Idempotency,
-    query: Option<&'a HashMap<String, String>>,
+    query: Vec<(&'a str, &'a str)>,
+    headers: HeaderMap,
     payload: Payload<'a>,
 }
 
 impl<'a> TransportRequest<'a> {
     /// Describe a request to the API path formed by `segments`.
-    pub(crate) const fn new(
-        method: Method,
-        segments: &'a [&'a str],
-        idempotency: Idempotency,
-    ) -> Self {
+    pub(crate) fn new(method: Method, segments: &'a [&'a str], idempotency: Idempotency) -> Self {
         Self {
             method,
             segments,
             idempotency,
-            query: None,
+            query: Vec::new(),
+            headers: HeaderMap::new(),
             payload: Payload::Empty,
         }
     }
@@ -124,8 +125,28 @@ impl<'a> TransportRequest<'a> {
     }
 
     /// Attach query parameters, which reqwest percent-encodes.
-    pub(crate) const fn query(mut self, params: &'a HashMap<String, String>) -> Self {
-        self.query = Some(params);
+    pub(crate) fn query(mut self, params: &'a HashMap<String, String>) -> Self {
+        self.query.extend(
+            params
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        );
+        self
+    }
+
+    /// Attach query parameters in order, where a name may repeat.
+    pub(crate) fn pairs<N: AsRef<str>, V: AsRef<str>>(mut self, params: &'a [(N, V)]) -> Self {
+        self.query.extend(
+            params
+                .iter()
+                .map(|(name, value)| (name.as_ref(), value.as_ref())),
+        );
+        self
+    }
+
+    /// Attach request headers beyond the ones the transport sets itself.
+    pub(crate) fn headers(mut self, headers: HeaderMap) -> Self {
+        self.headers = headers;
         self
     }
 
@@ -197,7 +218,7 @@ impl Transport {
         })
     }
 
-    /// Build the `Authorization: Basic` header for the configured credentials.
+    /// Build the `Authorization` header for the configured credentials.
     ///
     /// The returned value is marked sensitive, which is what keeps reqwest and
     /// hyper from printing it in their own `Debug` output and error text — a
@@ -206,20 +227,26 @@ impl Transport {
     /// encoding and which no amount of redaction on [`crate::SecretString`]
     /// reaches once base64 has been applied to it.
     fn authorization_header(&self) -> Result<HeaderValue> {
-        let mut credentials = format!(
-            "{}:{}",
-            self.config.username,
-            self.config.api_token.expose_secret()
-        );
-        let mut encoded = BASE64_STANDARD.encode(&credentials);
-        zeroize_string(&mut credentials);
+        let mut rendered = match self.config.auth_scheme {
+            AuthScheme::Basic => {
+                let mut credentials = format!(
+                    "{}:{}",
+                    self.config.username,
+                    self.config.api_token.expose_secret()
+                );
+                let mut encoded = BASE64_STANDARD.encode(&credentials);
+                zeroize_string(&mut credentials);
 
-        let mut rendered = format!("Basic {encoded}");
-        zeroize_string(&mut encoded);
+                let rendered = format!("Basic {encoded}");
+                zeroize_string(&mut encoded);
+                rendered
+            }
+            AuthScheme::Bearer => format!("Bearer {}", self.config.api_token.expose_secret()),
+        };
 
-        // Base64 emits only header-safe ASCII, so this cannot fail for any
-        // username or token; it is mapped rather than unwrapped so that no
-        // credential can reach a panic payload.
+        // Base64 emits only header-safe ASCII, so only a malformed bearer token can
+        // fail here; it is mapped rather than unwrapped so that no credential can
+        // reach a panic payload.
         let header = HeaderValue::from_str(&rendered);
         zeroize_string(&mut rendered);
 
@@ -258,10 +285,30 @@ impl Transport {
             path.pop_if_empty();
             path.extend(segments);
         }
+        if segments.first() == Some(&CONFLUENCE_CONTEXT) {
+            Self::address_confluence(&mut url);
+        }
 
         self.config.host_policy.check_destination(&url)?;
 
         Ok(url)
+    }
+
+    /// Switch a gateway URL from the Jira product to the Confluence one.
+    ///
+    /// Atlassian's gateway serves each product below its own prefix,
+    /// `/ex/jira/{cloudId}` and `/ex/confluence/{cloudId}`, while a site URL serves
+    /// both from its root. One configured base therefore reaches both products only
+    /// if the prefix follows the request. Any other URL is left as it is.
+    fn address_confluence(url: &mut Url) {
+        const JIRA_PREFIX: &str = "/ex/jira/";
+        if url.host_str() != Some(AtlassianConfig::GATEWAY_HOST) {
+            return;
+        }
+        if let Some(rest) = url.path().strip_prefix(JIRA_PREFIX) {
+            let path = format!("/ex/confluence/{rest}");
+            url.set_path(&path);
+        }
     }
 
     /// Reject the segments `Url` would silently rewrite rather than encode.
@@ -321,8 +368,13 @@ impl Transport {
             .header("Authorization", self.authorization_header()?)
             .header("Accept", "application/json");
 
-        if let Some(params) = request.query {
-            builder = builder.query(params);
+        if !request.query.is_empty() {
+            builder = builder.query(&request.query);
+        }
+        if !request.headers.is_empty() {
+            // Replaces a name the request already carries, `Accept` above all, so a
+            // download can ask for something other than JSON.
+            builder = builder.headers(request.headers);
         }
 
         builder = match request.payload {
@@ -420,6 +472,30 @@ impl AtlassianClient {
     #[must_use]
     pub const fn with_diagnostics(mut self, policy: DiagnosticsPolicy) -> Self {
         self.transport.diagnostics = policy;
+        self
+    }
+
+    /// Replace the credential with a bearer token.
+    ///
+    /// For an OAuth access token, which expires within the hour: refresh it with
+    /// [`AuthManager`](crate::AuthManager) and hand the new one to the client. The
+    /// client switches to [`AuthScheme::Bearer`] if it was not using it already.
+    ///
+    /// # Example
+    /// ```rust,no_run
+    /// use threatflux_atlassian_sdk::{AtlassianClient, AuthManager};
+    ///
+    /// # async fn example(client: AtlassianClient, auth: AuthManager)
+    /// #     -> threatflux_atlassian_sdk::Result<()> {
+    /// let token = auth.refresh_token().await?;
+    /// let client = client.with_bearer_token(token.access_token);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_bearer_token(mut self, token: impl Into<SecretString>) -> Self {
+        self.transport.config.auth_scheme = AuthScheme::Bearer;
+        self.transport.config.api_token = token.into();
         self
     }
 
@@ -1805,6 +1881,57 @@ mod tests {
             requests[0].url.path(),
             "/rest/api/2/issue/TEST-123%2F..%2F..%2F..%2F..%2Fadmin"
         );
+    }
+
+    #[test]
+    fn test_the_gateway_switches_product_for_a_confluence_path() {
+        let gateway = transport_at("https://api.atlassian.com/ex/jira/1122-ab");
+        let url = |transport: &Transport, segments: &[&str]| {
+            transport.build_url(segments).expect("builds").to_string()
+        };
+
+        assert_eq!(
+            url(&gateway, &["wiki", "api", "v2", "pages"]),
+            "https://api.atlassian.com/ex/confluence/1122-ab/wiki/api/v2/pages"
+        );
+        assert_eq!(
+            url(&gateway, &["rest", "api", "3", "myself"]),
+            "https://api.atlassian.com/ex/jira/1122-ab/rest/api/3/myself"
+        );
+        assert_eq!(
+            url(
+                &transport_at("https://co.atlassian.net"),
+                &["wiki", "api", "v2", "pages"]
+            ),
+            "https://co.atlassian.net/wiki/api/v2/pages"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_bearer_token_replaces_the_basic_credential() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/2/myself"))
+            .and(header("authorization", "Bearer access-token-2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"accountId": "a"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = create_mock_client(&server).with_bearer_token("access-token-2");
+        client.get_myself().await.expect("the token is accepted");
+
+        let header = client
+            .transport()
+            .authorization_header()
+            .expect("a header builds");
+        assert_eq!(format!("{header:?}"), "Sensitive");
+        let error = client
+            .with_bearer_token("two\nlines")
+            .get_myself()
+            .await
+            .expect_err("not a header value");
+        assert!(!error.to_string().contains("lines"), "{error}");
     }
 
     #[tokio::test]
