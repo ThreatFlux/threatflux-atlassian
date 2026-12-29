@@ -78,15 +78,15 @@ This project contains security-relevant capabilities:
 
 - Jira automation against production Atlassian Cloud tenants
 - API-token based authentication flows
-- legacy Atlassian Remote MCP / OAuth code retained for compatibility assessment
+- OAuth 2.0 (3LO) code exchange and token refresh
 - reusable request/response models that may be embedded in other ThreatFlux services
 
 The direct SDK sends an Atlassian account email and API token with Basic authentication. Use a least-privilege account,
 rotate tokens, keep certificate verification enabled, and do not log or serialize `AtlassianConfig`. Jira error bodies
 can also reach error-level tracing output.
 
-The legacy Remote MCP client targets Atlassian's retired `/v1/sse` endpoint and must not be treated as a supported
-authentication path for the current Rovo MCP service. See the SDK README for its exact limitations.
+OAuth access tokens, refresh tokens and the client secret are held in memory only and redacted from `Debug` output.
+Storing them safely between runs is up to the application.
 
 ## Acknowledgments
 

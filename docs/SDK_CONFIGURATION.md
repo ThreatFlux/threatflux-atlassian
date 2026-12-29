@@ -248,19 +248,14 @@ labels and issue text.
 `AtlassianConfig` derives `Debug` but deliberately derives neither `Serialize` nor `Deserialize`, so it cannot be
 written into a log line, a cache file, or a diagnostic dump by a caller who never intended to. Its `api_token` is a
 `SecretString`, which has no `Serialize` at all and whose hand-written `Debug` redacts the value, so the derived `Debug`
-on the surrounding struct is redacted too. The Remote OAuth token types dropped `Serialize` as well, and their
+on the surrounding struct is redacted too. The OAuth token types dropped `Serialize` as well, and their
 credential fields are `SecretString`, so their `Debug` is redacted and serializing one is a compile error.
 
 `AtlassianError` itself still derives `Serialize`. Under the default policy it carries only metadata, but a caller who
 opted into `IncludeBody` and then serializes the error will write the response body wherever that goes.
 
-## Legacy Remote MCP Configuration
+## Remote MCP
 
-The retained Remote MCP types accept a client ID and callback port directly. The example also reads
-`ATLASSIAN_CLIENT_ID` and `ATLASSIAN_CALLBACK_PORT`, but the SDK constructor does not read these variables itself.
-
-The module is not usable with Atlassian's current Rovo MCP service: it targets the `/v1/sse` URL that Atlassian stopped
-supporting after June 30, 2026, does not implement Streamable HTTP, does not run the callback listener, and stores
-tokens only in memory. See
-[Atlassian's OAuth migration notice](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/)
-and use a supported MCP client instead.
+`AtlassianRemoteClient` was removed. It only spoke to `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped
+serving after [June 30, 2026](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
+`ATLASSIAN_CLIENT_ID` and `ATLASSIAN_CALLBACK_PORT`, which its example read, no longer have any effect.

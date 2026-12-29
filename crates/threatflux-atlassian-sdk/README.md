@@ -13,12 +13,6 @@ environment-driven configuration, and helpers used by the ThreatFlux Atlassian C
 > [!IMPORTANT]
 > This independent project is not affiliated with, endorsed by, or sponsored by Atlassian.
 
-> [!WARNING]
-> Do not use `AtlassianRemoteClient` for a new integration. It hard-codes Atlassian's retired
-> `https://mcp.atlassian.com/v1/sse` endpoint; Atlassian stopped supporting that endpoint after June 30, 2026. The
-> module also does not implement the current Streamable HTTP transport or host an OAuth callback server. Read
-> [Legacy Remote MCP](#legacy-remote-mcp) and [Atlassian's migration notice](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
-
 ## Features
 
 - Focused Jira issue create, read, and field-update operations
@@ -31,7 +25,7 @@ environment-driven configuration, and helpers used by the ThreatFlux Atlassian C
 - Typed `AtlassianError` variants for configuration, transport, API, permission, rate-limit, and validation failures
 
 This is not a complete Atlassian product SDK. It does not provide verified coverage for Jira Software, Jira Service
-Management, Confluence, Compass, or the current Atlassian Rovo MCP protocol.
+Management, Confluence, or Compass.
 
 ## Installation
 
@@ -147,7 +141,7 @@ every request the SDK makes.
 ## Feature Flags
 
 `encrypted-env` is the only flag that gates code and dependencies. The rest preserve package compatibility:
-`default-features = false` does not remove the direct or Remote MCP modules, and `ssl-verification` does not switch TLS
+`default-features = false` does not remove the direct client, and `ssl-verification` does not switch TLS
 behavior. Certificate verification is controlled at runtime by `AtlassianConfig`.
 
 <!-- BEGIN FEATURES -->
@@ -156,7 +150,7 @@ behavior. Certificate verification is controlled at runtime by `AtlassianConfig`
 | `default` | Cargo default | Enables `full`. |
 | `full` | `default` | Enables the `direct`, `remote`, and `encrypted-env` features. |
 | `direct` | `full` | Compatibility marker; direct code and dependencies are always compiled. |
-| `remote` | `full` | Compatibility marker; legacy Remote MCP code and dependencies are always compiled. |
+| `remote` | `full` | Compatibility marker; it gates nothing since the Remote MCP client was removed. |
 | `ssl-verification` | Explicit only | Compatibility marker; runtime configuration controls verification. |
 | `encrypted-env` | `full` | Compiles the FluxEncrypt decrypt path and the `dotenvy` env-file loader. |
 <!-- END FEATURES -->
@@ -188,7 +182,7 @@ All public operations return `threatflux_atlassian_sdk::Result<T>` with `Atlassi
 
 Jira REST reads retry connection failures, request timeouts, and HTTP 429, 502, 503, and 504 before response body decoding.
 Backoff is exponential with jitter and honors `Retry-After` up to the 60-second per-delay limit. A longer server delay
-returns the response error immediately so callers can reschedule. REST writes and Remote MCP requests keep their
+returns the response error immediately so callers can reschedule. REST writes keep their
 single-attempt behavior. Reconcile the result of an ambiguous write before sending it again.
 
 ## TLS and Proxy Behavior
@@ -238,22 +232,27 @@ workflow-settable inputs.
 - **A base URL carrying credentials, a query string, or a fragment is refused.** See
   [Configuration](#configuration).
 
-## Legacy Remote MCP
+## OAuth 2.0 (3LO)
 
-`AtlassianRemoteClient` remains public for compatibility and migration assessment, but it is not a working client for
-Atlassian's current Rovo MCP service. Its exact limitations are:
+`AuthManager` runs the authorization-code flow for an app registered in the Atlassian developer console:
 
-- hard-coded retired endpoint: `https://mcp.atlassian.com/v1/sse`;
-- JSON-RPC requests are sent as ordinary `POST` requests without Streamable HTTP session handling;
-- `initialize_auth()` creates an auth URL but does not launch a browser or listen on the callback port;
-- the caller must receive the callback, retain the returned `state`, and pass the code and state to `complete_auth()`;
-- access and refresh tokens exist only in memory; refresh support is exposed on `AuthManager` but is not automatic;
-- convenience methods for Jira, Confluence, and Compass produce assumed payloads that are not verified against the
-  current service.
+1. `OAuthConfig::new` takes the client ID, client secret, redirect URI and scopes. Add `with_offline_access()` to
+   receive a refresh token.
+2. `generate_authorization_url` returns the URL where the user grants access.
+3. `exchange_code_for_token` trades the code and state from the callback for an `AccessToken`.
+4. `accessible_resources` lists the sites the token reaches. Pass a site's `id` to `AtlassianConfig::gateway_url` and
+   the token to `AtlassianConfig::bearer`.
 
-Use Atlassian's [current Rovo MCP setup guide](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/)
-with a supported MCP client. The [`remote_mcp_example`](examples/remote_mcp_example.rs) only demonstrates the retained
-legacy API shape and stops before making an MCP request.
+The crate starts no callback server and stores no tokens. Atlassian rotates refresh tokens, so save the token that each
+`refresh_token` call returns, and restore it with `with_token`. See [`oauth_example.rs`](examples/oauth_example.rs).
+
+## Remote MCP
+
+`AtlassianRemoteClient` was removed. It only spoke to `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped
+serving after [June 30, 2026](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
+Call the REST methods in this crate instead, or point a general MCP client at Atlassian's
+[current Rovo MCP server](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/). The
+`remote` Cargo feature is still accepted, so an existing dependency line keeps resolving.
 
 ## Examples
 
@@ -262,7 +261,7 @@ legacy API shape and stops before making an MCP request.
 | [`quickstart.rs`](examples/quickstart.rs) | Fetch one Jira issue from environment config | No |
 | [`jira_example.rs`](examples/jira_example.rs) | Explore direct reads, including project listing and search, and construct a create request | Reads Jira; does not create the sample issue |
 | [`ticket_management.rs`](examples/ticket_management.rs) | Demonstrate ticket/custom-field workflows and JQL search | Performs reads; review before adapting |
-| [`remote_mcp_example.rs`](examples/remote_mcp_example.rs) | Show the retained legacy OAuth API shape and migration warning | No MCP request |
+| [`oauth_example.rs`](examples/oauth_example.rs) | Sign a user in with OAuth 2.0 and read one issue as them | Creates an OAuth grant for the app |
 
 ## Security
 

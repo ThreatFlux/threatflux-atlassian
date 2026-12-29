@@ -1,34 +1,84 @@
-//! Legacy OAuth helpers for the retired Atlassian Remote MCP implementation.
+//! OAuth 2.0 (3LO) for the Atlassian REST APIs.
 //!
-//! These helpers generate a PKCE authorization URL and exchange caller-supplied
-//! callback values, but they do not host a callback server or persist tokens. The
-//! associated client targets an endpoint Atlassian stopped supporting after June 30,
-//! 2026 and is not compatible with the current Rovo MCP service.
+//! [`AuthManager`] runs the authorization-code flow Atlassian documents for apps
+//! that act on a user's behalf: it builds the consent URL, exchanges the code,
+//! refreshes the token, and lists the sites the token reaches. The access token
+//! then goes to an [`AtlassianClient`](crate::AtlassianClient) as a bearer token.
+//!
+//! ```rust,no_run
+//! use threatflux_atlassian_sdk::{
+//!     AtlassianClient, AtlassianConfig, AuthManager, AuthorizationResponse, OAuthConfig,
+//! };
+//!
+//! # async fn example(code: String, state: String) -> threatflux_atlassian_sdk::Result<()> {
+//! let config = OAuthConfig::new(
+//!     "client-id",
+//!     "client-secret",
+//!     "https://app.example.com/callback",
+//!     ["read:jira-work", "write:jira-work"],
+//! )?
+//! .with_offline_access();
+//! let mut auth = AuthManager::new(config);
+//!
+//! // Send the user here. Atlassian calls the redirect URI with a code and the state.
+//! let consent_url = auth.generate_authorization_url()?;
+//!
+//! let token = auth
+//!     .exchange_code_for_token(AuthorizationResponse {
+//!         code: code.into(),
+//!         state: Some(state),
+//!     })
+//!     .await?;
+//! let site = auth.accessible_resources().await?.remove(0);
+//! let client = AtlassianClient::new(AtlassianConfig::bearer(
+//!     AtlassianConfig::gateway_url(&site.id)?,
+//!     token.access_token,
+//! )?)?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # What stays with the caller
+//!
+//! This crate starts no callback server and stores nothing. Atlassian rotates
+//! refresh tokens: every refresh returns a new one and retires the old, so a
+//! caller that persists tokens saves the result of each
+//! [`refresh_token`](AuthManager::refresh_token) and restores it with
+//! [`with_token`](AuthManager::with_token).
 
 use crate::error::{
     map_error_response, AtlassianError, DiagnosticsPolicy, FailureContext, FailureShape, Result,
 };
 pub use crate::oauth_timestamp::{OAuthTimestamp, ParseOAuthTimestampError};
-use crate::secret::{zeroize_string, SecretString};
+use crate::secret::SecretString;
 use base64::Engine;
-use reqwest::header::HeaderValue;
-use serde::Deserialize;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 use url::Url;
 
-/// OAuth configuration used by the legacy Remote MCP flow.
+/// Where Atlassian lists the sites an access token reaches.
+const ACCESSIBLE_RESOURCES_URL: &str = "https://api.atlassian.com/oauth/token/accessible-resources";
+
+/// The scope that makes Atlassian issue a refresh token.
+const OFFLINE_ACCESS: &str = "offline_access";
+
+/// OAuth 2.0 (3LO) application settings.
 ///
-/// Not `Serialize`: `code_verifier` is the PKCE secret that binds an
-/// authorization code to this client, so a serialized configuration is a
-/// serialized credential. `Deserialize` is kept, and a deserialized
+/// Not `Serialize`: `client_secret` and `code_verifier`, the PKCE secret that
+/// binds an authorization code to this client, are credentials, so a serialized
+/// configuration is a serialized credential. `Deserialize` is kept, and a deserialized
 /// configuration simply carries no verifier until one is generated.
 #[derive(Debug, Clone, Deserialize)]
 pub struct OAuthConfig {
     /// Client ID for OAuth application
     pub client_id: String,
+    /// Client secret for OAuth application
+    ///
+    /// Atlassian's token endpoint requires it.
+    #[serde(default)]
+    pub client_secret: Option<SecretString>,
     /// Authorization endpoint URL
     pub authorization_endpoint: Url,
     /// Token endpoint URL
@@ -41,6 +91,86 @@ pub struct OAuthConfig {
     pub code_verifier: Option<SecretString>,
     /// State parameter for CSRF protection
     pub state: Option<String>,
+}
+
+impl OAuthConfig {
+    /// Settings for an app registered in the Atlassian developer console.
+    ///
+    /// `scopes` are the ones the app was granted there, such as `read:jira-work`.
+    /// Add [`with_offline_access`](Self::with_offline_access) to receive a refresh
+    /// token.
+    ///
+    /// # Errors
+    ///
+    /// [`AtlassianError::Configuration`] if `redirect_uri` is not a URL.
+    pub fn new(
+        client_id: impl Into<String>,
+        client_secret: impl Into<SecretString>,
+        redirect_uri: &str,
+        scopes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            client_id: client_id.into(),
+            client_secret: Some(client_secret.into()),
+            authorization_endpoint: Url::parse("https://auth.atlassian.com/authorize")?,
+            token_endpoint: Url::parse("https://auth.atlassian.com/oauth/token")?,
+            redirect_uri: Url::parse(redirect_uri)?,
+            scopes: scopes.into_iter().map(Into::into).collect(),
+            code_verifier: None,
+            state: None,
+        })
+    }
+
+    /// Ask for a refresh token as well, through the `offline_access` scope.
+    #[must_use]
+    pub fn with_offline_access(mut self) -> Self {
+        if !self.scopes.iter().any(|scope| scope == OFFLINE_ACCESS) {
+            self.scopes.push(OFFLINE_ACCESS.to_string());
+        }
+        self
+    }
+}
+
+/// A site an access token reaches, from Atlassian's accessible-resources list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct AccessibleResource {
+    /// The site's cloud id, which [`AtlassianConfig::gateway_url`] takes.
+    ///
+    /// [`AtlassianConfig::gateway_url`]: crate::AtlassianConfig::gateway_url
+    pub id: String,
+    /// The site's name.
+    #[serde(default)]
+    pub name: String,
+    /// The site's own URL.
+    #[serde(default)]
+    pub url: String,
+    /// The scopes granted on the site.
+    ///
+    /// A site appears once per product, so two entries can share an
+    /// [`id`](Self::id) and differ here.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// The site's avatar.
+    #[serde(default, rename = "avatarUrl")]
+    pub avatar_url: Option<String>,
+}
+
+/// The body of a token request, in either of its two forms.
+#[derive(Serialize)]
+struct TokenRequest<'a> {
+    grant_type: &'static str,
+    client_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_secret: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redirect_uri: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code_verifier: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<&'a str>,
 }
 
 /// OAuth access token information
@@ -116,7 +246,7 @@ impl TokenResponse {
     }
 }
 
-/// Authorization manager for OAuth 2.1 flow
+/// Runs the OAuth 2.0 authorization-code flow and holds the resulting token.
 #[derive(Debug)]
 pub struct AuthManager {
     /// OAuth configuration
@@ -157,17 +287,26 @@ impl AuthManager {
     /// A token endpoint's error body echoes the request that produced it, which on
     /// this path is a PKCE verifier and an authorization code, so the default is
     /// [`DiagnosticsPolicy::MetadataOnly`] and the body is not read at all.
-    ///
-    /// The setting is per-manager. [`AuthorizationProxy`] and [`McpAuthHandler`]
-    /// build their own managers for the retired Remote MCP flow and leave them at
-    /// the default.
     #[must_use]
     pub const fn with_diagnostics(mut self, policy: DiagnosticsPolicy) -> Self {
         self.diagnostics = policy;
         self
     }
 
-    /// Create the hard-coded OAuth configuration used by the legacy Remote MCP flow.
+    /// Start from a token obtained earlier, such as one read back from storage.
+    ///
+    /// Any token the manager already held is replaced.
+    #[must_use]
+    pub fn with_token(mut self, token: AccessToken) -> Self {
+        self.token = Arc::new(RwLock::new(Some(token)));
+        self
+    }
+
+    /// Create an OAuth configuration with a fixed set of scopes and no client secret.
+    #[deprecated(
+        since = "0.8.0",
+        note = "use OAuthConfig::new, which takes the client secret Atlassian requires and your own scopes"
+    )]
     pub fn create_atlassian_oauth_config(
         client_id: String,
         redirect_uri: &str,
@@ -176,7 +315,6 @@ impl AuthManager {
         let token_endpoint = Url::parse("https://auth.atlassian.com/oauth/token")?;
         let redirect_uri = Url::parse(redirect_uri)?;
 
-        // Legacy hard-coded scope set; it is not verified against the current service.
         let scopes = vec![
             "read:jira-work".to_string(),
             "write:jira-work".to_string(),
@@ -189,6 +327,7 @@ impl AuthManager {
 
         Ok(OAuthConfig {
             client_id,
+            client_secret: None,
             authorization_endpoint,
             token_endpoint,
             redirect_uri,
@@ -229,9 +368,14 @@ impl AuthManager {
         Ok(())
     }
 
-    /// Generate authorization URL with PKCE
+    /// Generate the URL where the user grants access.
+    ///
+    /// Carries the parameters Atlassian documents, `prompt=consent` included, and a
+    /// PKCE challenge beside them. The state and the verifier are kept for
+    /// [`exchange_code_for_token`](Self::exchange_code_for_token), so the same
+    /// manager has to finish what it starts.
     pub fn generate_authorization_url(&mut self) -> Result<String> {
-        info!("Generating OAuth 2.1 authorization URL with PKCE");
+        info!("Generating an OAuth authorization URL");
 
         // Generate PKCE code verifier and challenge
         let code_verifier = Self::generate_code_verifier();
@@ -245,7 +389,6 @@ impl AuthManager {
 
         let mut auth_url = self.config.authorization_endpoint.clone();
 
-        // Add OAuth 2.1 parameters
         let mut query_pairs = auth_url.query_pairs_mut();
         query_pairs.append_pair("client_id", &self.config.client_id);
         query_pairs.append_pair("response_type", "code");
@@ -255,9 +398,13 @@ impl AuthManager {
         query_pairs.append_pair("code_challenge", &code_challenge);
         query_pairs.append_pair("code_challenge_method", "S256");
         query_pairs.append_pair("audience", "api.atlassian.com");
+        query_pairs.append_pair("prompt", "consent");
         drop(query_pairs);
 
-        debug!("Generated authorization URL: {}", auth_url);
+        debug!(
+            "Generated an authorization URL for {} scope(s)",
+            self.config.scopes.len()
+        );
         Ok(auth_url.to_string())
     }
 
@@ -283,35 +430,20 @@ impl AuthManager {
             .as_ref()
             .ok_or_else(|| AtlassianError::auth("Code verifier not found"))?;
 
-        // Prepare token request
-        let mut params = HashMap::new();
-        params.insert("grant_type", "authorization_code");
-        params.insert("code", auth_response.code.expose_secret());
-        params.insert("redirect_uri", self.config.redirect_uri.as_str());
-        params.insert("client_id", &self.config.client_id);
-        params.insert("code_verifier", code_verifier.expose_secret());
-
+        let request = TokenRequest {
+            grant_type: "authorization_code",
+            client_id: &self.config.client_id,
+            client_secret: self.client_secret(),
+            code: Some(auth_response.code.expose_secret()),
+            redirect_uri: Some(self.config.redirect_uri.as_str()),
+            code_verifier: Some(code_verifier.expose_secret()),
+            refresh_token: None,
+        };
         Self::check_token_endpoint(&self.config.token_endpoint)?;
-
-        let response = self
-            .client
-            .post(self.config.token_endpoint.as_str())
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .form(&params)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            return Err(map_error_response(
-                response,
-                FailureContext::new(FailureShape::OAuthToken, "Token exchange", self.diagnostics),
-            )
-            .await);
-        }
-
-        let token_response: TokenResponse = response.json().await?;
-
-        let access_token = token_response.into_access_token(OAuthTimestamp::now(), None)?;
+        let access_token = self
+            .request_token(&self.config.token_endpoint, &request, "Token exchange")
+            .await?
+            .into_access_token(OAuthTimestamp::now(), None)?;
 
         // Store the token
         {
@@ -338,7 +470,77 @@ impl AuthManager {
         })
     }
 
+    /// List the sites the current access token reaches.
+    ///
+    /// The [`id`](AccessibleResource::id) of an entry is the cloud id that
+    /// [`AtlassianConfig::gateway_url`](crate::AtlassianConfig::gateway_url) needs.
+    ///
+    /// # Errors
+    ///
+    /// [`AtlassianError::Authentication`] if there is no token or Atlassian refuses
+    /// it. Otherwise whatever the transport returns.
+    pub async fn accessible_resources(&self) -> Result<Vec<AccessibleResource>> {
+        self.fetch_resources(ACCESSIBLE_RESOURCES_URL).await
+    }
+
+    /// Reads the accessible-resources list from `endpoint`.
+    async fn fetch_resources(&self, endpoint: &str) -> Result<Vec<AccessibleResource>> {
+        let token = self
+            .get_access_token()
+            .await
+            .ok_or_else(|| AtlassianError::auth("No access token to list sites with"))?;
+        let response = self
+            .client
+            .get(endpoint)
+            .bearer_auth(token.access_token.expose_secret())
+            .header("Accept", "application/json")
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(map_error_response(
+                response,
+                FailureContext::new(FailureShape::OAuthToken, "Site listing", self.diagnostics),
+            )
+            .await);
+        }
+        Ok(response.json().await?)
+    }
+
+    /// The configured client secret, exposed for a request body.
+    fn client_secret(&self) -> Option<&str> {
+        self.config
+            .client_secret
+            .as_ref()
+            .map(SecretString::expose_secret)
+    }
+
+    /// Posts `request` to `endpoint` as JSON, the form Atlassian documents.
+    async fn request_token(
+        &self,
+        endpoint: &Url,
+        request: &TokenRequest<'_>,
+        operation: &'static str,
+    ) -> Result<TokenResponse> {
+        let response = self
+            .client
+            .post(endpoint.as_str())
+            .json(request)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(map_error_response(
+                response,
+                FailureContext::new(FailureShape::OAuthToken, operation, self.diagnostics),
+            )
+            .await);
+        }
+        Ok(response.json().await?)
+    }
+
     /// Refresh access token using refresh token
+    ///
+    /// Atlassian rotates refresh tokens: the returned token carries a new one and
+    /// the old one stops working. Persist the result of every call.
     pub async fn refresh_token(&self) -> Result<AccessToken> {
         info!("Refreshing access token");
 
@@ -351,33 +553,21 @@ impl AuthManager {
             .refresh_token
             .ok_or_else(|| AtlassianError::auth("No refresh token available"))?;
 
-        let mut params = HashMap::new();
-        params.insert("grant_type", "refresh_token");
-        params.insert("refresh_token", refresh_token.expose_secret());
-        params.insert("client_id", &self.config.client_id);
-
+        let request = TokenRequest {
+            grant_type: "refresh_token",
+            client_id: &self.config.client_id,
+            client_secret: self.client_secret(),
+            code: None,
+            redirect_uri: None,
+            code_verifier: None,
+            refresh_token: Some(refresh_token.expose_secret()),
+        };
         Self::check_token_endpoint(&self.config.token_endpoint)?;
-
         let response = self
-            .client
-            .post(self.config.token_endpoint.as_str())
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .form(&params)
-            .send()
+            .request_token(&self.config.token_endpoint, &request, "Token refresh")
             .await?;
-
-        if !response.status().is_success() {
-            return Err(map_error_response(
-                response,
-                FailureContext::new(FailureShape::OAuthToken, "Token refresh", self.diagnostics),
-            )
-            .await);
-        }
-
-        let token_response: TokenResponse = response.json().await?;
-
         let access_token =
-            token_response.into_access_token(OAuthTimestamp::now(), Some(refresh_token))?;
+            response.into_access_token(OAuthTimestamp::now(), Some(refresh_token))?;
 
         // Update stored token
         {
@@ -418,191 +608,6 @@ impl AuthManager {
     }
 }
 
-/// Legacy authorization-flow coordinator; it does not run a proxy or callback server.
-#[derive(Debug)]
-pub struct AuthorizationProxy {
-    /// OAuth configuration
-    oauth_config: OAuthConfig,
-    /// Authorization manager
-    auth_manager: Arc<AuthManager>,
-    /// Port embedded in the callback URL
-    callback_port: u16,
-}
-
-impl AuthorizationProxy {
-    /// Create a new legacy authorization-flow coordinator.
-    pub fn new(oauth_config: OAuthConfig, callback_port: u16) -> Self {
-        let auth_manager = Arc::new(AuthManager::new(oauth_config.clone()));
-
-        Self {
-            oauth_config,
-            auth_manager,
-            callback_port,
-        }
-    }
-
-    /// Start the legacy authorization flow and return an auth URL for the caller.
-    // Awaits nothing today, but it is the first half of a published async pair with
-    // `handle_oauth_callback`; dropping `async` would break every caller.
-    #[allow(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "published async OAuth flow entry point"
-    )]
-    pub async fn start_authorization_flow(&mut self) -> Result<String> {
-        info!("Starting OAuth 2.1 authorization flow");
-
-        // Update the redirect URI. The caller is responsible for hosting this callback.
-        self.oauth_config.redirect_uri = Url::parse(&format!(
-            "http://localhost:{}/oauth/callback",
-            self.callback_port
-        ))?;
-
-        // Generate authorization URL
-        let mut auth_manager = AuthManager::new(self.oauth_config.clone());
-        let auth_url = auth_manager.generate_authorization_url()?;
-
-        // Store the auth manager for later use
-        self.auth_manager = Arc::new(auth_manager);
-
-        Ok(auth_url)
-    }
-
-    /// Handle OAuth callback and exchange code for token
-    pub async fn handle_oauth_callback(
-        &self,
-        auth_response: AuthorizationResponse,
-    ) -> Result<AccessToken> {
-        info!("Handling OAuth callback");
-
-        self.auth_manager
-            .exchange_code_for_token(auth_response)
-            .await
-    }
-
-    /// Get current access token
-    pub async fn get_access_token(&self) -> Option<AccessToken> {
-        self.auth_manager.get_access_token().await
-    }
-
-    /// Check if authenticated
-    pub async fn is_authenticated(&self) -> bool {
-        self.auth_manager.is_token_valid().await
-    }
-}
-
-/// Authorization state holder for the legacy Remote MCP flow.
-#[derive(Debug)]
-pub struct McpAuthHandler {
-    /// Authorization proxy
-    proxy: AuthorizationProxy,
-    /// Whether auth flow is active
-    auth_flow_active: bool,
-}
-
-impl McpAuthHandler {
-    /// Create a new legacy authorization handler.
-    pub fn new(client_id: String, callback_port: u16) -> Result<Self> {
-        let oauth_config = AuthManager::create_atlassian_oauth_config(
-            client_id,
-            &format!("http://localhost:{callback_port}/oauth/callback"),
-        )?;
-
-        let proxy = AuthorizationProxy::new(oauth_config, callback_port);
-
-        Ok(Self {
-            proxy,
-            auth_flow_active: false,
-        })
-    }
-
-    /// Generate a legacy authorization response for the caller to present.
-    pub async fn generate_auth_response(&mut self) -> Result<serde_json::Value> {
-        if self.proxy.is_authenticated().await {
-            info!("User already authenticated");
-            Ok(serde_json::json!({
-                "type": "already_authenticated",
-                "message": "Already authenticated with Atlassian",
-                "status": "ready"
-            }))
-        } else {
-            info!("User not authenticated, generating auth screen");
-
-            let auth_url = self.proxy.start_authorization_flow().await?;
-            self.auth_flow_active = true;
-
-            // Return the retained runtime response; module docs describe legacy limitations.
-            Ok(serde_json::json!({
-                "type": "authorization_required",
-                "message": "Atlassian OAuth 2.1 authorization required",
-                "auth_url": auth_url,
-                "instructions": [
-                    "1. Click the authorization URL above",
-                    "2. Sign in to your Atlassian account",
-                    "3. Grant permissions for Jira, Confluence, and Compass access",
-                    "4. Complete the OAuth flow to continue"
-                ],
-                "scopes": self.proxy.oauth_config.scopes,
-                "provider": "Atlassian Cloud",
-                "security_note": "This uses OAuth 2.1 with PKCE for enhanced security"
-            }))
-        }
-    }
-
-    /// Process callback values received and supplied by the caller.
-    pub async fn process_callback(
-        &mut self,
-        code: impl Into<SecretString>,
-        state: Option<String>,
-    ) -> Result<AccessToken> {
-        if !self.auth_flow_active {
-            return Err(AtlassianError::auth("No active authorization flow"));
-        }
-
-        let auth_response = AuthorizationResponse {
-            code: code.into(),
-            state,
-        };
-        let token = self.proxy.handle_oauth_callback(auth_response).await?;
-
-        self.auth_flow_active = false;
-        info!("OAuth flow completed successfully");
-
-        Ok(token)
-    }
-
-    /// Get authorization header value for authenticated requests
-    ///
-    /// Returns a header already marked sensitive, so reqwest and hyper render it
-    /// as `Sensitive` in their own `Debug` output and error text rather than
-    /// printing the bearer token. The plaintext never leaves this function: the
-    /// rendered value is zeroized once the header owns a copy.
-    ///
-    /// Returns `None` when there is no token, and when the token cannot be
-    /// rendered into a header value at all.
-    pub async fn get_auth_header(&self) -> Option<HeaderValue> {
-        let token = self.proxy.get_access_token().await?;
-
-        let mut rendered = format!(
-            "{} {}",
-            token.token_type,
-            token.access_token.expose_secret()
-        );
-        let header = HeaderValue::from_str(&rendered).ok().map(|mut header| {
-            header.set_sensitive(true);
-            header
-        });
-        zeroize_string(&mut rendered);
-
-        header
-    }
-
-    /// Check if needs re-authorization
-    pub async fn needs_reauth(&self) -> bool {
-        !self.proxy.is_authenticated().await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,9 +616,11 @@ mod tests {
     fn the_token_endpoint_body_is_withheld_unless_the_caller_asks_for_it() {
         // A token endpoint's error body echoes the request, and on this path the
         // request carries the PKCE verifier and the authorization code.
-        let config = AuthManager::create_atlassian_oauth_config(
-            "test-client-id".to_string(),
+        let config = OAuthConfig::new(
+            "test-client-id",
+            "test-secret",
             "http://localhost:8080/callback",
+            ["read:jira-work"],
         )
         .unwrap();
         let manager = AuthManager::new(config);
@@ -662,27 +669,142 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_mcp_bearer_header_is_marked_sensitive() {
-        // reqwest and hyper print a HeaderMap in their own Debug output, so an
-        // unmarked bearer header reaches those channels in full. The Jira
-        // transport marks its Basic header the same way.
-        let mut header = HeaderValue::from_str("Bearer token-CANARY").unwrap();
-        header.set_sensitive(true);
+    fn manager() -> AuthManager {
+        AuthManager::new(
+            OAuthConfig::new(
+                "test-client-id",
+                "client-s3cr3t",
+                "https://app.example.com/callback",
+                ["read:jira-work"],
+            )
+            .unwrap()
+            .with_offline_access()
+            .with_offline_access(),
+        )
+    }
 
-        assert!(header.is_sensitive());
-        let rendered = format!("{header:?}");
-        assert!(
-            !rendered.contains("token-CANARY"),
-            "a sensitive header still rendered its value: {rendered}"
+    #[test]
+    fn the_authorization_url_carries_every_documented_parameter() {
+        let mut manager = manager();
+        let url = Url::parse(&manager.generate_authorization_url().unwrap()).unwrap();
+        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+
+        assert_eq!(url.host_str(), Some("auth.atlassian.com"));
+        assert_eq!(url.path(), "/authorize");
+        for (name, value) in [
+            ("audience", "api.atlassian.com"),
+            ("client_id", "test-client-id"),
+            ("scope", "read:jira-work offline_access"),
+            ("redirect_uri", "https://app.example.com/callback"),
+            ("response_type", "code"),
+            ("prompt", "consent"),
+        ] {
+            assert_eq!(query.get(name).map(String::as_str), Some(value), "{name}");
+        }
+        assert_eq!(query.get("state"), manager.config.state.as_ref());
+        assert!(!url.as_str().contains("s3cr3t"));
+    }
+
+    #[tokio::test]
+    async fn a_token_request_is_json_and_carries_the_client_secret() {
+        use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+        let mock = JiraMock::start().await;
+        mock.stub(
+            "POST",
+            "/oauth/token",
+            Step::json(
+                200,
+                &serde_json::json!({"access_token": "at-2", "expires_in": 3600,
+                                    "scope": "read:jira-work", "token_type": "Bearer",
+                                    "refresh_token": "rt-2"}),
+            ),
+        )
+        .await;
+        let manager = manager();
+        let endpoint = Url::parse(&mock.url("/oauth/token")).unwrap();
+        let request = TokenRequest {
+            grant_type: "refresh_token",
+            client_id: &manager.config.client_id,
+            client_secret: manager.client_secret(),
+            code: None,
+            redirect_uri: None,
+            code_verifier: None,
+            refresh_token: Some("rt-1"),
+        };
+
+        let response = manager
+            .request_token(&endpoint, &request, "Token refresh")
+            .await
+            .unwrap();
+
+        assert_eq!(response.refresh_token.unwrap().expose_secret(), "rt-2");
+        let sent = mock.journal().await.remove(0);
+        assert_eq!(
+            sent.headers.get("content-type").map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            sent.body_json(),
+            Some(serde_json::json!({
+                "grant_type": "refresh_token",
+                "client_id": "test-client-id",
+                "client_secret": "client-s3cr3t",
+                "refresh_token": "rt-1"
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sites_a_token_reaches_are_listed_with_that_token() {
+        use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+        let mock = JiraMock::start().await;
+        mock.stub(
+            "GET",
+            "/oauth/token/accessible-resources",
+            Step::json(
+                200,
+                &serde_json::json!([{
+                    "id": "1324a887-45db-1bf4-1e99-ef0ff456d421",
+                    "name": "Site name",
+                    "url": "https://your-domain.atlassian.net",
+                    "scopes": ["write:jira-work", "read:jira-user"],
+                    "avatarUrl": "https://site-admin-avatar-cdn.example/240/flag.png"
+                }]),
+            ),
+        )
+        .await;
+        let endpoint = mock.url("/oauth/token/accessible-resources");
+        assert!(manager().fetch_resources(&endpoint).await.is_err());
+
+        let token: AccessToken = serde_json::from_value(serde_json::json!({
+            "access_token": "at-1", "token_type": "Bearer"
+        }))
+        .unwrap();
+        let sites = manager()
+            .with_token(token)
+            .fetch_resources(&endpoint)
+            .await
+            .unwrap();
+
+        assert_eq!(sites[0].id, "1324a887-45db-1bf4-1e99-ef0ff456d421");
+        assert_eq!(sites[0].scopes.len(), 2);
+        let sent = mock.journal().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer at-1")
         );
     }
 
     #[test]
     fn test_oauth_config_creation() {
-        let config = AuthManager::create_atlassian_oauth_config(
-            "test-client-id".to_string(),
+        let config = OAuthConfig::new(
+            "test-client-id",
+            "test-secret",
             "http://localhost:8080/callback",
+            ["read:jira-work"],
         )
         .unwrap();
 
@@ -816,9 +938,11 @@ mod tests {
     #[tokio::test]
     async fn token_validity_checks_the_expiration_instant() {
         let manager = AuthManager::new(
-            AuthManager::create_atlassian_oauth_config(
-                "test-client-id".to_owned(),
+            OAuthConfig::new(
+                "test-client-id",
+                "test-secret",
                 "https://example.com/callback",
+                ["read:jira-work"],
             )
             .unwrap(),
         );
@@ -860,9 +984,11 @@ mod tests {
         // The verifier is what binds an authorization code to this client, so a
         // config dumped into a log is a config whose PKCE protection is gone.
         let mut manager = AuthManager::new(
-            AuthManager::create_atlassian_oauth_config(
-                "test-client-id".to_string(),
+            OAuthConfig::new(
+                "test-client-id",
+                "test-secret",
                 "http://localhost:8080/callback",
+                ["read:jira-work"],
             )
             .unwrap(),
         );
@@ -924,9 +1050,11 @@ mod tests {
     #[test]
     fn test_pkce_generation() {
         let _auth_manager = AuthManager::new(
-            AuthManager::create_atlassian_oauth_config(
-                "test".to_string(),
+            OAuthConfig::new(
+                "test",
+                "test-secret",
                 "http://localhost:8080/callback",
+                ["read:jira-work"],
             )
             .unwrap(),
         );

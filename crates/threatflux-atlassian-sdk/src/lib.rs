@@ -68,15 +68,6 @@
 //! reason: a configuration that can be serialized is a configuration whose token
 //! can be written to a log or a file.
 //!
-//! ## Legacy Remote MCP warning
-//!
-//! [`AtlassianRemoteClient`] is retained for compatibility and migration assessment,
-//! but it is not usable with Atlassian's current Rovo MCP service. It hard-codes the
-//! retired `https://mcp.atlassian.com/v1/sse` endpoint, does not implement Streamable
-//! HTTP, does not host an OAuth callback listener, and keeps tokens only in memory.
-//! Atlassian stopped supporting the SSE endpoint after June 30, 2026; consult the
-//! [official migration notice](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
-//!
 //! The `direct`, `remote`, and `ssl-verification` Cargo features are compatibility
 //! markers and do not gate modules, dependencies, or runtime TLS behavior.
 
@@ -84,14 +75,13 @@
 
 // Re-export main types for convenience
 pub use adf::{AdfBlock, AdfDocument, AdfDocumentBuilder, AdfInline, AdfListItem, AdfMark};
-pub use auth::{AccessToken, AuthManager, AuthorizationResponse, McpAuthHandler, OAuthConfig};
+pub use auth::{AccessToken, AccessibleResource, AuthManager, AuthorizationResponse, OAuthConfig};
 pub use client::AtlassianClient;
 pub use config::{AtlassianConfig, AtlassianConfigBuilder, AuthScheme, HostPolicy};
 pub use error::{AtlassianError, DiagnosticsPolicy, ResponseDiagnostics, Result};
 pub use jql::{JqlBuilder, JqlError, JqlOrder};
 pub use oauth_timestamp::{OAuthTimestamp, ParseOAuthTimestampError};
 pub use raw::{ApiMethod, ApiRequest, ApiResponse};
-pub use remote_client::AtlassianRemoteClient;
 // Named rather than globbed: `types::*` below already claims the unqualified
 // namespace, and a glob here would make any future name collision between the
 // two an ambiguity error in every downstream crate rather than in this one.
@@ -111,7 +101,6 @@ pub mod error;
 pub mod jql;
 mod oauth_timestamp;
 pub mod raw;
-pub mod remote_client;
 mod retry;
 pub mod search;
 pub mod secret;

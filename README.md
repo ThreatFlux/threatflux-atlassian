@@ -14,12 +14,6 @@ The SDK is the primary library surface; the CLI and Action build on it.
 > [!IMPORTANT]
 > This independent, community-maintained project is not affiliated with, endorsed by, or sponsored by Atlassian.
 
-> [!WARNING]
-> The `remote` API is **not usable with Atlassian's current Rovo MCP service**. It targets
-> `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped supporting after June 30, 2026. Atlassian now documents
-> a Streamable HTTP endpoint and a different authorization flow. See [Remote MCP status](#remote-mcp-status) and
-> [Atlassian's migration notice](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
-
 ## Choose a Surface
 
 | Surface | Package | Use it for | Status |
@@ -27,7 +21,6 @@ The SDK is the primary library surface; the CLI and Action build on it.
 | Rust SDK | [`threatflux-atlassian-sdk`](crates/threatflux-atlassian-sdk/) | Direct Jira Cloud REST API v2 integrations | Supported path |
 | CLI | [`threatflux-atlassian-cli`](crates/threatflux-atlassian-cli/) | Operator-driven Jira workflows | Built on the direct SDK |
 | GitHub Action | [`threatflux-atlassian-action`](crates/threatflux-atlassian-action/) | Event-to-Jira automation from committed rules | Built on the direct SDK |
-| Legacy Remote MCP module | `AtlassianRemoteClient` | API evaluation and migration work only | Incompatible with the current Atlassian endpoint |
 
 The direct SDK covers issue retrieval, creation and field updates; comments; assignments; issue links; attachments;
 changelogs; workflow transitions; JQL search; projects; users; and field discovery. It does not claim complete
@@ -136,21 +129,12 @@ The direct client uses rustls and intentionally disables system proxy discovery 
 supported. See the [SDK configuration reference](docs/SDK_CONFIGURATION.md) for precedence, encrypted variable names,
 TLS details, retry semantics, and logging caveats.
 
-## Remote MCP Status
+## Remote MCP
 
-`AtlassianRemoteClient` is retained as an experimental legacy surface so existing users can assess migration work. Do
-not select the `remote` feature expecting a working connection to today's Atlassian Rovo MCP service:
-
-- it hard-codes the retired `/v1/sse` endpoint and sends a single JSON-RPC `POST` rather than implementing the current
-  Streamable HTTP transport;
-- it generates an authorization URL, but does not start a local callback server or open a browser;
-- callers must capture the authorization `code` and `state`, then call `complete_auth` themselves;
-- access and refresh tokens are held only in memory, are not persisted, and refresh is not automatic;
-- Jira, Confluence, and Compass convenience methods construct proposed JSON-RPC payloads but are not verified against
-  the current Atlassian service.
-
-Follow Atlassian's [current Rovo MCP setup documentation](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/)
-for a supported MCP client. The direct Jira REST client is the supported path in this crate.
+`AtlassianRemoteClient` was removed. It only spoke to `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped
+serving after [June 30, 2026](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
+Use the SDK's REST methods for the same Jira and Confluence data, or a general MCP client with Atlassian's
+[current Rovo MCP server](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/).
 
 ## CLI
 

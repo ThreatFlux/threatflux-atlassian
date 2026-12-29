@@ -93,17 +93,12 @@ A Data Center host admitted with `HostPolicy::Allowlist` is still asked through 
 [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/) and
 [project deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
 
-## Legacy Remote MCP API
+## Remote MCP
 
-> [!WARNING]
-> `AtlassianRemoteClient` is not compatible with Atlassian's current Rovo MCP service. It targets the retired
-> `/v1/sse` endpoint, does not implement Streamable HTTP, does not start its advertised callback server, and keeps
-> tokens only in memory. Atlassian stopped supporting the SSE endpoint after June 30, 2026; see the
-> [official migration notice](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
-
-The legacy example is retained only to compile-check the public API shape. Use Atlassian's
-[current setup guide](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/)
-with a supported MCP client for new integrations.
+`AtlassianRemoteClient` was removed. It only spoke to `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped
+serving after [June 30, 2026](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
+Use the REST methods described above, or a general MCP client with Atlassian's
+[current Rovo MCP server](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/).
 
 ## CLI Usage
 

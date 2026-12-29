@@ -662,7 +662,7 @@ def check_sections(docs: dict[Path, str], errors: list[str]) -> None:
             "Features",
             "Security",
             "License",
-            "Remote MCP Status",
+            "Remote MCP",
             "Search and Project Listing",
             "Version and Release Channels",
         ],
@@ -674,7 +674,7 @@ def check_sections(docs: dict[Path, str], errors: list[str]) -> None:
             "Feature Flags",
             "Security",
             "License",
-            "Legacy Remote MCP",
+            "Remote MCP",
         ],
     }
     for path, sections in required_sections.items():

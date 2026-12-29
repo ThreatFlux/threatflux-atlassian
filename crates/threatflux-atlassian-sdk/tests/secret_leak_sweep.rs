@@ -103,6 +103,7 @@ fn loopback_client(base_url: &str) -> AtlassianClient {
 fn oauth_config() -> OAuthConfig {
     OAuthConfig {
         client_id: "canary-client".to_string(),
+        client_secret: Some(SecretString::from(TOKEN)),
         authorization_endpoint: Url::parse("https://auth.atlassian.com/authorize")
             .expect("endpoint parses"),
         token_endpoint: Url::parse("https://auth.atlassian.com/oauth/token")

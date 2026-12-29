@@ -1,6 +1,6 @@
 //! Error handling for the Atlassian Rust SDK
 //!
-//! This module provides errors for the implemented Jira and legacy Remote MCP paths,
+//! This module provides errors for the REST and OAuth paths,
 //! including authentication, configuration, API, and transport failures.
 //!
 //! ## Response diagnostics
@@ -334,9 +334,6 @@ pub(crate) enum FailureShape {
     /// Jira REST: 404 is [`AtlassianError::NotFound`], anything unmatched is
     /// [`AtlassianError::JiraApi`].
     JiraRest,
-    /// Legacy Remote MCP: there is no 404 rule, and anything unmatched is
-    /// [`AtlassianError::Http`].
-    RemoteMcp,
     /// OAuth token endpoint: every failure is an [`AtlassianError::Authentication`],
     /// including a 403 or a 429.
     OAuthToken,
@@ -384,16 +381,8 @@ impl FailureContext {
                 message: "Invalid credentials or API token".to_string(),
                 diagnostics: Some(Box::new(diagnostics)),
             },
-            (FailureShape::RemoteMcp, 401) => AtlassianError::Authentication {
-                message: "Authentication failed - token may be expired".to_string(),
-                diagnostics: Some(Box::new(diagnostics)),
-            },
             (FailureShape::JiraRest, 403) => AtlassianError::PermissionDenied {
                 message: "Insufficient permissions for this operation".to_string(),
-                diagnostics: Some(Box::new(diagnostics)),
-            },
-            (FailureShape::RemoteMcp, 403) => AtlassianError::PermissionDenied {
-                message: "Insufficient permissions for Atlassian resources".to_string(),
                 diagnostics: Some(Box::new(diagnostics)),
             },
             (FailureShape::JiraRest, 404) => AtlassianError::NotFound {
@@ -417,19 +406,14 @@ impl FailureContext {
                 code: Some(i32::from(status)),
                 diagnostics: Some(Box::new(diagnostics)),
             },
-            (FailureShape::RemoteMcp, _) => AtlassianError::Http {
-                message,
-                status_code: Some(status),
-                diagnostics: Some(Box::new(diagnostics)),
-            },
         }
     }
 }
 
 /// Turns a failing Atlassian response into an error, and is the only thing that does.
 ///
-/// Every failure path in this crate — the Jira REST transport, the legacy Remote MCP
-/// transport, and both OAuth token requests — goes through here, so the response head
+/// Every failure path in this crate — the REST transport and each OAuth request —
+/// goes through here, so the response head
 /// is captured before the body is read, the body is read only when the policy admits
 /// it, and the log line is metadata regardless of policy. A call site cannot get the
 /// order wrong because it never sees the two halves separately.
@@ -1450,31 +1434,6 @@ mod diagnostics_tests {
                 FailureShape::JiraRest,
                 500,
                 "Jira API error: Probe failed with HTTP 500",
-            ),
-            (
-                FailureShape::RemoteMcp,
-                401,
-                "Authentication error: Authentication failed - token may be expired",
-            ),
-            (
-                FailureShape::RemoteMcp,
-                403,
-                "Permission denied: Insufficient permissions for Atlassian resources",
-            ),
-            (
-                FailureShape::RemoteMcp,
-                404,
-                "HTTP error: Probe failed with HTTP 404",
-            ),
-            (
-                FailureShape::RemoteMcp,
-                429,
-                "Rate limited: Rate limit exceeded",
-            ),
-            (
-                FailureShape::RemoteMcp,
-                500,
-                "HTTP error: Probe failed with HTTP 500",
             ),
             (
                 FailureShape::OAuthToken,

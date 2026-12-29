@@ -16,11 +16,26 @@ the notes of its GitHub Release.
   builds one of these variants sets `diagnostics: None`.
 - **Breaking:** `AtlassianConfig` gained the public field `auth_scheme`. Code that builds the struct member by member
   sets `auth_scheme: AuthScheme::Basic`; `new` and `builder` are unaffected.
+- **Breaking:** `OAuthConfig` gained the public field `client_secret`. Build one with `OAuthConfig::new`, which takes it.
+- `AuthManager` follows Atlassian's documented OAuth 2.0 (3LO) flow: the token and refresh requests are JSON and carry
+  the client secret, and the authorization URL asks for `prompt=consent`.
 - `AtlassianError::status_code` answers for every error that came from a response, not only for `Http`. It is no longer
   a `const fn`.
 
+### Removed
+
+- **Breaking:** `AtlassianRemoteClient` and `McpAuthHandler`. They only spoke to `https://mcp.atlassian.com/v1/sse`, which
+  Atlassian stopped serving after June 30, 2026, so nothing they did could still work. Use the REST methods, or a
+  general MCP client with Atlassian's current server. The `remote` Cargo feature is still accepted and gates nothing.
+
+### Deprecated
+
+- `AuthManager::create_atlassian_oauth_config`, which cannot carry a client secret. Use `OAuthConfig::new`.
+
 ### Added
 
+- `AuthManager::accessible_resources` lists the sites an OAuth token reaches, `AuthManager::with_token` restores a saved
+  token, and `OAuthConfig::with_offline_access` asks for a refresh token.
 - `AtlassianClient::request` sends an `ApiRequest` to any endpoint, with the client's credentials, host policy, read
   retries and error mapping. See the `raw` module.
 - Bearer authentication for REST, through `AuthScheme`, `AtlassianConfig::bearer`, the builder's `bearer_token`,
@@ -30,7 +45,6 @@ the notes of its GitHub Release.
 - Rate-limit detail on errors. `AtlassianError::retry_after` gives the wait the server asked for, and
   `ResponseDiagnostics` records `RateLimit-Reason`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
   `X-RateLimit-Reset`.
-
 - `AtlassianClient::search_projects` sends `ProjectSearchQuery` to paged project search, and
   `ProjectSearchPage::next_start_at` gives the next offset.
 
