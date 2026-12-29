@@ -85,6 +85,7 @@ pub use raw::{ApiMethod, ApiRequest, ApiResponse};
 // Named rather than globbed: `types::*` below already claims the unqualified
 // namespace, and a glob here would make any future name collision between the
 // two an ambiguity error in every downstream crate rather than in this one.
+pub use rest::OffsetPage;
 pub use search::{
     RawSearchPage, SearchIssue, SearchIssueFields, SearchLimits, SearchPage, SearchRequest,
     SearchRequestError,
@@ -94,6 +95,7 @@ pub use types::*;
 
 // Internal modules
 pub mod adf;
+pub mod agile;
 pub mod auth;
 pub mod client;
 pub mod config;
@@ -101,6 +103,7 @@ pub mod error;
 pub mod jql;
 mod oauth_timestamp;
 pub mod raw;
+mod rest;
 mod retry;
 pub mod search;
 pub mod secret;

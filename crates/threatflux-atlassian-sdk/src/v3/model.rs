@@ -396,6 +396,10 @@ pub struct V3Issue {
     /// read.
     #[serde(default)]
     pub fields: V3IssueFields,
+    /// Everything else in the reply, above all what `expand` added: `changelog`,
+    /// `renderedFields`, `names`, `schema`, `transitions`, `editmeta` and so on.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, Value>,
 }
 
 /// The fields of a `POST /rest/api/3/issue` request.

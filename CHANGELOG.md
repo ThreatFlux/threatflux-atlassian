@@ -34,6 +34,10 @@ the notes of its GitHub Release.
 
 ### Added
 
+- Jira Software through `AtlassianClient::agile`: boards and their configuration, sprints, epics, backlogs, ranking and
+  estimates. Lists of issues use the `/rest/software/1.0` routes, because Atlassian turns off the `/rest/agile/1.0` ones
+  on 30 January 2027.
+- `V3Issue::other` keeps what `expand` adds to an issue, such as `changelog` and `renderedFields`.
 - `AuthManager::accessible_resources` lists the sites an OAuth token reaches, `AuthManager::with_token` restores a saved
   token, and `OAuthConfig::with_offline_access` asks for a refresh token.
 - `AtlassianClient::request` sends an `ApiRequest` to any endpoint, with the client's credentials, host policy, read

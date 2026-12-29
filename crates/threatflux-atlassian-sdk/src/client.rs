@@ -3,6 +3,7 @@
 //! This module provides the main `AtlassianClient` for interacting with Jira APIs,
 //! including authentication, ticket operations, and project management.
 
+use crate::agile::JiraSoftware;
 use crate::config::{AtlassianConfig, AuthScheme};
 use crate::error::{
     map_error_response, AtlassianError, DiagnosticsPolicy, FailureContext, FailureShape, Result,
@@ -540,6 +541,14 @@ impl AtlassianClient {
     #[must_use]
     pub const fn v3(&self) -> JiraV3<'_> {
         JiraV3::new(&self.transport)
+    }
+
+    /// The Jira Software endpoints: boards, sprints, epics and backlogs.
+    ///
+    /// See [`crate::agile`].
+    #[must_use]
+    pub const fn agile(&self) -> JiraSoftware<'_> {
+        JiraSoftware::new(&self.transport)
     }
 
     /// Get issue by key or ID

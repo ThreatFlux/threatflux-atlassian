@@ -1,0 +1,134 @@
+//! What the typed product modules share: reading replies, and pages by offset.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use tracing::error;
+
+use crate::client::{Transport, TransportRequest};
+use crate::error::Result;
+
+impl Transport {
+    /// Sends a read and parses what it answered with.
+    pub(crate) async fn fetch<T: DeserializeOwned>(
+        &self,
+        request: TransportRequest<'_>,
+    ) -> Result<T> {
+        Ok(self.send(request).await?.json().await?)
+    }
+
+    /// Sends a write and parses what it answered with.
+    ///
+    /// Atlassian has made the change by the time the body is read, so a body that
+    /// cannot be parsed is logged as what it is: a change with no result to show.
+    pub(crate) async fn store<T: DeserializeOwned>(
+        &self,
+        request: TransportRequest<'_>,
+    ) -> Result<T> {
+        let response = self.send(request).await?;
+        let status = response.status();
+        response.json().await.map_err(|cause| {
+            error!("Atlassian accepted a write with HTTP {status} but its reply could not be read, so do not send it again blindly: {cause}");
+            cause.into()
+        })
+    }
+
+    /// Sends a request whose reply carries nothing worth returning.
+    pub(crate) async fn apply(&self, request: TransportRequest<'_>) -> Result<()> {
+        self.send(request).await?;
+        Ok(())
+    }
+}
+
+/// Reads `null` as an empty collection.
+///
+/// Atlassian writes an unset list as `null` in some replies and leaves it out of
+/// others, and both mean the same thing.
+pub fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// One page of a list that is read by offset.
+///
+/// Ask for the next page with the offset [`next_start_at`](Self::next_start_at)
+/// gives, until it gives none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", bound(deserialize = "T: Deserialize<'de>"))]
+#[non_exhaustive]
+pub struct OffsetPage<T> {
+    /// The items on this page.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub values: Vec<T>,
+    /// Offset of the first item on this page.
+    #[serde(default)]
+    pub start_at: u64,
+    /// The page size Atlassian applied, which can be lower than the one asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_results: Option<u64>,
+    /// How many items there are in all, where Atlassian says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// Whether this is the last page, where Atlassian says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_last: Option<bool>,
+    /// Members this crate does not model, kept as Atlassian sent them.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, Value>,
+}
+
+impl<T> OffsetPage<T> {
+    /// The offset of the next page, or `None` once there is nothing left to read.
+    ///
+    /// An empty page always ends the list, so a loop over this cannot run forever.
+    #[must_use]
+    pub fn next_start_at(&self) -> Option<u64> {
+        let next = self
+            .start_at
+            .saturating_add(u64::try_from(self.values.len()).unwrap_or(u64::MAX));
+        let finished = self.values.is_empty()
+            || self
+                .is_last
+                .unwrap_or_else(|| self.total.is_some_and(|total| next >= total));
+        (!finished).then_some(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OffsetPage;
+    use serde_json::json;
+
+    fn next(page: serde_json::Value) -> Option<u64> {
+        serde_json::from_value::<OffsetPage<u64>>(page)
+            .expect("a page")
+            .next_start_at()
+    }
+
+    #[test]
+    fn the_next_offset_follows_the_items_served() {
+        for (page, expected) in [
+            // The server applied a smaller page than was asked for.
+            (
+                json!({"startAt": 10, "maxResults": 50, "isLast": false, "values": [1, 2]}),
+                Some(12),
+            ),
+            (json!({"startAt": 0, "total": 3, "values": [1, 2]}), Some(2)),
+            (json!({"startAt": 1, "total": 3, "values": [1, 2]}), None),
+            (
+                json!({"startAt": 0, "total": 9, "isLast": true, "values": [1]}),
+                None,
+            ),
+            (json!({"startAt": 4, "isLast": false, "values": []}), None),
+            (json!({"startAt": 0, "values": [1]}), Some(1)),
+        ] {
+            assert_eq!(next(page.clone()), expected, "{page}");
+        }
+    }
+}
