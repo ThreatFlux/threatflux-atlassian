@@ -6,7 +6,7 @@ use std::path::Path;
 
 use common::{client_for, Call};
 use serde_json::{json, Value};
-use threatflux_atlassian_sdk::adf::text_to_adf;
+use threatflux_atlassian_sdk::adf::{text_to_adf, AdfBlock, AdfDocument};
 use threatflux_atlassian_sdk::service_management::{
     AllRequestTypesQuery, ApprovalDecision, ArticleQuery, AttachFiles, CheckRequestTypePermissions,
     CommentQuery, CommentVisibility, CreateCustomer, CreateCustomerRequest, CreateRequestType,
@@ -1589,4 +1589,25 @@ async fn a_list_that_ignores_the_offset_is_an_error() {
 
     let error = error.expect_err("the list is stuck");
     assert!(error.to_string().contains("did not advance"), "{error}");
+}
+
+#[tokio::test]
+async fn a_form_answer_that_breaks_the_nesting_rules_is_not_sent() {
+    let mock = JiraMock::start().await;
+    let client = common::client_for(&mock);
+    let broken = AdfDocument::new([AdfBlock::heading_text(0, "level zero")]);
+    let form = RequestForm::new().with_answer("1", FormAnswer::new().with_adf(broken));
+    let request = CreateCustomerRequest::new("10", "25").with_form(form);
+
+    let desk = client.service_management();
+    let raised = desk.create_request(&request).await;
+    let checked = desk.validate_request(&request).await;
+
+    for error in [raised.expect_err("raised"), checked.expect_err("checked")] {
+        assert!(
+            matches!(error, AtlassianError::Validation { .. }),
+            "{error}"
+        );
+    }
+    assert!(mock.journal().await.is_empty());
 }

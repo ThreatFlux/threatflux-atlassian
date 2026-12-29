@@ -14,7 +14,9 @@ use super::{
 use crate::adf::RichText;
 use crate::client::{Idempotency, TransportRequest};
 use crate::error::{AtlassianError, Result};
-use crate::rest::{next_offset, null_as_default, set_rich_text, OffsetPage};
+use crate::rest::{
+    next_offset, null_as_default, repeats, set_rich_text, starts_too_early, OffsetPage, Page,
+};
 
 /// The most issues [`JiraV3::create_issues`] creates in one call.
 pub const MAX_BULK_CREATE: usize = 50;
@@ -66,6 +68,12 @@ pub struct CreateMetaIssueTypes {
     pub other: BTreeMap<String, Value>,
 }
 
+impl Page for CreateMetaIssueTypes {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        starts_too_early(self.start_at, self.issue_types.len(), sent("startAt"))
+    }
+}
+
 /// The fields of a create screen, one page of them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +98,12 @@ pub struct CreateMetaFields {
     /// Members this crate does not model, kept as Atlassian sent them.
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
+}
+
+impl Page for CreateMetaFields {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        starts_too_early(self.start_at, self.fields.len(), sent("startAt"))
+    }
 }
 
 impl CreateMetaIssueTypes {
@@ -471,6 +485,15 @@ pub struct BulkChangelogs {
     /// Members this crate does not model, kept as Atlassian sent them.
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
+}
+
+impl Page for BulkChangelogs {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        repeats(
+            self.next_page_token.as_deref(),
+            sent("nextPageToken").as_deref(),
+        )
+    }
 }
 
 /// The entries of one issue in a [`BulkChangelogs`] page.
@@ -926,7 +949,9 @@ impl JiraV3<'_> {
             "issuetypes",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -957,7 +982,9 @@ impl JiraV3<'_> {
             issue_type_id,
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -1065,7 +1092,7 @@ impl JiraV3<'_> {
         let body = serde_json::to_value(request)?;
         let segments = ["rest", "api", "3", "changelog", "bulkfetch"];
         self.transport
-            .fetch(
+            .fetch_page(
                 TransportRequest::new(Method::POST, &segments, Idempotency::ReadOnly).json(&body),
             )
             .await

@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::rest::null_as_default;
+use crate::rest::{null_as_default, repeats, Page};
 use crate::v3::V3Issue;
 
 /// A board.
@@ -418,6 +418,15 @@ pub struct BoardIssuePage {
     /// Members this crate does not model, kept as Atlassian sent them.
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
+}
+
+impl Page for BoardIssuePage {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        repeats(
+            self.next_page_token.as_deref(),
+            sent("nextPageToken").as_deref(),
+        )
+    }
 }
 
 /// An estimate of how many issues match.

@@ -17,7 +17,7 @@ the notes of its GitHub Release.
   quotation in a list item, a heading or rule in a quotation, an empty quotation, and `code` combined with any mark but
   `link`.
 - A redirected write is an error instead of a success. A 302 used to turn it into a `GET` that changed nothing. Reads
-  still follow redirects, but never from HTTPS to HTTP.
+  still follow redirects, but never from HTTPS to HTTP, and not with a body or a header the caller added.
 - **Breaking:** `AtlassianError::RateLimit`, `NotFound` and `PermissionDenied` gained a `diagnostics` member, as
   `Http`, `Authentication` and `JiraApi` already have. A pattern that names every member needs `..`, and code that
   builds one of these variants sets `diagnostics: None`.
@@ -26,6 +26,7 @@ the notes of its GitHub Release.
 - **Breaking:** `OAuthConfig` gained the public field `client_secret`. Build one with `OAuthConfig::new`, which takes it.
 - `AuthManager` follows Atlassian's documented OAuth 2.0 (3LO) flow: the token and refresh requests are JSON and carry
   the client secret, and the authorization URL asks for `prompt=consent`.
+- Overlapping `AuthManager::refresh_token` calls share one renewal. Each used to spend the same single-use refresh token.
 - `AtlassianError::status_code` answers for every error that came from a response, not only for `Http`. It is no longer
   a `const fn`.
 

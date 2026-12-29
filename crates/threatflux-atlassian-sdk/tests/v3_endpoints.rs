@@ -6,6 +6,7 @@ mod common;
 use common::{client_for, Call};
 use serde_json::{json, Value};
 use threatflux_atlassian_sdk::adf::{AdfDocument, RichText};
+use threatflux_atlassian_sdk::agile::BoardIssueQuery;
 use threatflux_atlassian_sdk::v3::{
     BulkTransitionQuery, CreateComponent, CreateProject, CreateVersion, DeleteVersion, EditOptions,
     FetchChangelogs, FetchIssues, LinkIssues, Notification, Recipients, RemoteLinkRequest,
@@ -15,7 +16,7 @@ use threatflux_atlassian_sdk::v3::{
     V3UpdateIssueRequest, V3User, V3VersionQuery, V3Visibility, WebhookDetails, WorklogOptions,
     WorklogQuery, WorklogRequest,
 };
-use threatflux_atlassian_sdk::AtlassianError;
+use threatflux_atlassian_sdk::{ApiRequest, AtlassianError};
 use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
 
 fn adf(text: &str) -> Value {
@@ -1267,4 +1268,82 @@ async fn a_download_follows_a_redirect_without_the_credential() {
     assert_eq!(content.expect("the file"), b"data");
     let followed = elsewhere.journal().await.remove(0);
     assert!(!followed.headers.contains_key("authorization"));
+}
+
+/// Every one of these is asked for its next page and answers with a page that leads
+/// back to the same place.
+#[tokio::test]
+async fn lists_that_do_not_advance_are_errors() {
+    macro_rules! stuck {
+        ($method:literal, $path:literal, $reply:expr, |$client:ident| $call:expr) => {{
+            let mock = JiraMock::start().await;
+            mock.stub($method, $path, Step::json(200, &$reply)).await;
+            let $client = client_for(&mock);
+            let error = $call.await.expect_err($path);
+            assert!(error.to_string().contains("did not advance"), "{error}");
+        }};
+    }
+
+    stuck!(
+        "GET",
+        "/rest/api/3/issue/createmeta/ED/issuetypes",
+        json!({"issueTypes": [{"id": "1", "name": "Bug"}], "startAt": 0, "total": 2}),
+        |client| client.v3().list_create_issue_types("ED", 1)
+    );
+    stuck!(
+        "GET",
+        "/rest/api/3/issue/createmeta/ED/issuetypes/1",
+        json!({"fields": [{"fieldId": "summary", "name": "Summary"}], "startAt": 0, "total": 2}),
+        |client| client.v3().list_create_fields("ED", "1", 1)
+    );
+    stuck!(
+        "GET",
+        "/rest/api/3/issue/ED-1/worklog",
+        json!({"worklogs": [{"id": "1"}], "startAt": 0, "total": 2}),
+        |client| client
+            .v3()
+            .list_worklogs("ED-1", &WorklogQuery::new().with_start_at(1))
+    );
+    stuck!(
+        "GET",
+        "/rest/api/3/bulk/issues/transition",
+        json!({"availableTransitions": [], "startingAfter": "c1"}),
+        |client| client.v3().list_bulk_transitions(
+            &["ED-1"],
+            &BulkTransitionQuery::new().with_starting_after("c1")
+        )
+    );
+    // This one carries its token in the body.
+    stuck!(
+        "POST",
+        "/rest/api/3/changelog/bulkfetch",
+        json!({"issueChangeLogs": [], "nextPageToken": "t1"}),
+        |client| client
+            .v3()
+            .fetch_changelogs(&FetchChangelogs::new(["ED-1"]).with_next_page_token("t1"))
+    );
+    stuck!(
+        "GET",
+        "/rest/software/1.0/board/92/issue",
+        json!({"issues": [], "nextPageToken": "t1"}),
+        |client| client
+            .agile()
+            .list_board_issues(92, &BoardIssueQuery::new().with_next_page_token("t1"))
+    );
+}
+
+/// A body can hold what is meant for Atlassian alone, and a 307 would repeat it.
+#[tokio::test]
+async fn a_read_with_a_body_does_not_follow_a_redirect() {
+    let elsewhere = JiraMock::start().await;
+    let mock = JiraMock::start().await;
+    let step = Step::raw(307, b"", "text/html").header("Location", &elsewhere.url("/stolen"));
+    mock.stub("GET", "/rest/api/3/thing", step).await;
+
+    let request = ApiRequest::get(["rest", "api", "3", "thing"]).with_json(&json!({"q": "secret"}));
+    let request = request.expect("a JSON body");
+    let error = client_for(&mock).request(&request).await;
+
+    assert_eq!(error.expect_err("a redirect").status_code(), Some(307));
+    assert!(elsewhere.journal().await.is_empty());
 }

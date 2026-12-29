@@ -11,7 +11,9 @@ use super::{JiraV3, V3AddCommentRequest, V3Comment, V3IssueRef, V3User, V3Visibi
 use crate::adf::RichText;
 use crate::client::{Idempotency, TransportRequest};
 use crate::error::{AtlassianError, Result};
-use crate::rest::{id_as_text, next_offset, null_as_default, set_rich_text};
+use crate::rest::{
+    id_as_text, next_offset, null_as_default, set_rich_text, starts_too_early, Page,
+};
 
 /// Who watches an issue.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -125,6 +127,12 @@ pub struct WorklogPage {
     /// Members this crate does not model, kept as Atlassian sent them.
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
+}
+
+impl Page for WorklogPage {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        starts_too_early(self.start_at, self.worklogs.len(), sent("startAt"))
+    }
 }
 
 impl WorklogPage {
@@ -888,7 +896,9 @@ impl JiraV3<'_> {
         let query = options.pairs();
         let segments = ["rest", "api", "3", "issue", issue, "worklog"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

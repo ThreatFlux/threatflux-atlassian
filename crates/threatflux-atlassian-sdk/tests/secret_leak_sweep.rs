@@ -18,6 +18,7 @@ use serial_test::serial;
 use threatflux_atlassian_sdk::auth::TokenResponse;
 use threatflux_atlassian_sdk::error::{AtlassianError, DiagnosticsPolicy, ResponseDiagnostics};
 use threatflux_atlassian_sdk::secret::REDACTED;
+use threatflux_atlassian_sdk::v3::{WorklogOptions, WorklogRequest};
 use threatflux_atlassian_sdk::{
     AccessToken, AtlassianClient, AtlassianConfig, AtlassianConfigBuilder, AuthManager,
     AuthorizationResponse, CreateIssueRequest, HostPolicy, OAuthConfig, SecretString,
@@ -470,6 +471,30 @@ fn opting_into_the_body_widens_the_error_and_never_the_log() {
 
     response_scanner().assert_clean("the trace log under IncludeBody", &log);
     scanner().assert_clean("the trace log under IncludeBody", &log);
+}
+
+#[test]
+fn an_accepted_write_with_an_unreadable_reply_logs_no_query_value() {
+    let (result, log) = capture_async(async {
+        let mock = JiraMock::start().await;
+        let step = Step::raw(200, b"not json", "text/plain");
+        mock.stub("POST", "/rest/api/3/issue/KAN-1/worklog", step)
+            .await;
+        let worklog = WorklogRequest::new()
+            .with_started("2026-01-02T03:04:05.000+0000")
+            .with_time_spent_seconds(60);
+        let options = WorklogOptions::new().with_new_estimate("canaryestimate");
+        loopback_client(&mock.uri())
+            .v3()
+            .add_worklog("KAN-1", &worklog, &options)
+            .await
+    });
+
+    let error = result.expect_err("the reply is not JSON").to_string();
+    assert!(log.contains("accepted a write"), "the log says so: {log}");
+    for text in [&log, &error] {
+        assert!(!text.contains("canaryestimate"), "{text}");
+    }
 }
 
 #[test]

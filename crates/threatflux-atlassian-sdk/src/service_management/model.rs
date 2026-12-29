@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::adf::{AdfDocument, RichText};
 use crate::error::{AtlassianError, Result};
 use crate::link::cursor_in_link;
-use crate::rest::{id_as_text, next_offset, null_as_default, starts_too_early};
+use crate::rest::{id_as_text, next_offset, null_as_default, repeats, starts_too_early};
 
 /// The most service desks one [`RequestQuery`] can name.
 pub const MAX_SERVICE_DESKS_PER_QUERY: usize = 100;
@@ -68,8 +68,7 @@ impl<T> ServicePage<T> {
 
 impl<T> crate::rest::Page for ServicePage<T> {
     fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
-        let next = self.next_cursor();
-        (next.is_some() && next == sent("cursor"))
+        repeats(self.next_cursor().as_deref(), sent("cursor").as_deref())
             || starts_too_early(self.start, self.values.len(), sent("start"))
     }
 }
@@ -1103,6 +1102,18 @@ impl RequestForm {
         }
     }
 
+    /// Refuses rich text that breaks the nesting rules, as every other write does.
+    pub(crate) fn validate(&self) -> Result<()> {
+        for document in self
+            .answers
+            .values()
+            .filter_map(|answer| answer.adf.as_ref())
+        {
+            document.validate()?;
+        }
+        Ok(())
+    }
+
     /// Answers one form field.
     #[must_use]
     pub fn with_answer(mut self, field_id: impl Into<String>, answer: FormAnswer) -> Self {
@@ -1119,7 +1130,7 @@ pub struct FormAnswer {
     /// Free text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Rich text.
+    /// Rich text. It is checked before the request is sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adf: Option<AdfDocument>,
     /// A date, such as `2023-07-06`.
@@ -2146,7 +2157,8 @@ impl AllRequestTypesQuery {
 }
 
 /// Options for listing customer requests.
-/// Without any, Jira lists the requests the caller raised or takes part in.
+/// Without any, Jira decides whose requests to list. Name
+/// [`request_ownership`](Self::request_ownership) to be sure.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RequestQuery {

@@ -329,6 +329,7 @@ impl AtlassianClient {
             seen: 0,
         };
         let mut token: Option<String> = None;
+        let mut followed = HashSet::new();
 
         for _ in 0..DEFAULT_MAX_PAGES {
             if window.seen >= end {
@@ -361,17 +362,18 @@ impl AtlassianClient {
             }
 
             let next = page.next_page_token.filter(|next| !next.trim().is_empty());
-            if next.is_none() {
+            let Some(next) = next else {
                 window.exact_total = Some(window.seen);
                 return Ok(window);
-            }
-            if next == token {
+            };
+            // An earlier token leads back into pages that were already collected.
+            if !followed.insert(next.clone()) {
                 return Err(AtlassianError::jira_api(
-                    "enhanced search repeated the page token it had just issued, so another request would ask the same question again",
+                    "enhanced search repeated a page token, so reading on would collect the same issues again",
                     None,
                 ));
             }
-            token = next;
+            token = Some(next);
         }
 
         if window.seen >= end {
@@ -544,6 +546,32 @@ mod tests {
             assert_eq!(result.issues.len(), 2);
             assert_eq!(result.total, 3);
         }
+    }
+
+    #[tokio::test]
+    async fn a_token_from_earlier_in_the_walk_is_an_error_and_not_a_duplicate() {
+        let mock = JiraMock::start().await;
+        mock.script(
+            "POST",
+            SEARCH,
+            vec![
+                page(1..2, Some("a")),
+                page(2..3, Some("b")),
+                page(3..4, Some("a")),
+            ],
+        )
+        .await;
+
+        let error = client_for(&mock)
+            .search_issues("project = KAN", 0, 4)
+            .await
+            .expect_err("the walk went round");
+
+        assert!(
+            error.to_string().contains("repeated a page token"),
+            "{error}"
+        );
+        assert_eq!(mock.journal().await.len(), 3);
     }
 
     #[tokio::test]

@@ -57,7 +57,7 @@ use crate::secret::SecretString;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
 use url::Url;
 
@@ -258,6 +258,13 @@ impl TokenResponse {
     }
 }
 
+impl AccessToken {
+    /// Whether both were issued by the same exchange.
+    fn is_same_as(&self, other: &Self) -> bool {
+        self.access_token.expose_secret() == other.access_token.expose_secret()
+    }
+}
+
 /// Runs the OAuth 2.0 authorization-code flow and holds the resulting token.
 #[derive(Debug)]
 pub struct AuthManager {
@@ -267,6 +274,8 @@ pub struct AuthManager {
     client: reqwest::Client,
     /// Current access token
     token: Arc<RwLock<Option<AccessToken>>>,
+    /// Held from reading a refresh token until its successor is stored
+    renewal: Mutex<()>,
     /// How much of a failing token-endpoint response may reach an error
     diagnostics: DiagnosticsPolicy,
 }
@@ -293,6 +302,7 @@ impl AuthManager {
             config,
             client,
             token,
+            renewal: Mutex::new(()),
             diagnostics: DiagnosticsPolicy::default(),
         }
     }
@@ -570,6 +580,9 @@ impl AuthManager {
     ///
     /// Atlassian rotates refresh tokens: the returned token carries a new one and
     /// the old one stops working. Persist the result of every call.
+    ///
+    /// Calls that overlap share one renewal: a call that waited for another returns the
+    /// token that one obtained, because the refresh token it meant to use is spent.
     pub async fn refresh_token(&self) -> Result<AccessToken> {
         Self::check_token_endpoint(&self.config.token_endpoint)?;
         self.refresh_at(&self.config.token_endpoint).await
@@ -579,10 +592,14 @@ impl AuthManager {
     async fn refresh_at(&self, endpoint: &Url) -> Result<AccessToken> {
         info!("Refreshing access token");
 
-        let current_token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| AtlassianError::auth("No current token to refresh"))?;
+        let missing = || AtlassianError::auth("No current token to refresh");
+        let seen = self.get_access_token().await.ok_or_else(missing)?;
+        let _renewal = self.renewal.lock().await;
+        let current_token = self.get_access_token().await.ok_or_else(missing)?;
+        if !current_token.is_same_as(&seen) {
+            debug!("Another call renewed the access token meanwhile");
+            return Ok(current_token);
+        }
 
         let refresh_token = current_token
             .refresh_token
@@ -603,10 +620,15 @@ impl AuthManager {
         let access_token =
             response.into_access_token(OAuthTimestamp::now(), Some(refresh_token))?;
 
-        // Update stored token
+        // A sign-out or a new sign-in during the exchange stands.
         {
             let mut token_guard = self.token.write().await;
-            *token_guard = Some(access_token.clone());
+            if token_guard
+                .as_ref()
+                .is_some_and(|held| held.is_same_as(&seen))
+            {
+                *token_guard = Some(access_token.clone());
+            }
         }
 
         info!("Successfully refreshed access token");
@@ -846,6 +868,65 @@ mod tests {
         assert_eq!(sent[0]["redirect_uri"], "https://app.example.com/callback");
         assert_eq!(sent[1]["grant_type"], "refresh_token");
         assert_eq!(sent[1]["refresh_token"], "rt-1");
+    }
+
+    /// A manager that holds `at-1`, and an endpoint that answers with `at-2` and then
+    /// `at-3`, each with the refresh token of the same number.
+    async fn rotating() -> (
+        AuthManager,
+        threatflux_atlassian_testkit::jira_mock::JiraMock,
+        Url,
+    ) {
+        use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+        let mock = JiraMock::start().await;
+        let replies = [2, 3].map(|number| {
+            Step::json(
+                200,
+                &serde_json::json!({"access_token": format!("at-{number}"), "expires_in": 3600,
+                                    "refresh_token": format!("rt-{number}")}),
+            )
+        });
+        mock.script("POST", "/oauth/token", replies.to_vec()).await;
+        let endpoint = Url::parse(&mock.url("/oauth/token")).unwrap();
+        let first: TokenResponse = serde_json::from_value(
+            serde_json::json!({"access_token": "at-1", "refresh_token": "rt-1"}),
+        )
+        .unwrap();
+        let first = first.into_access_token(OAuthTimestamp::now(), None);
+        (manager().with_token(first.unwrap()), mock, endpoint)
+    }
+
+    #[tokio::test]
+    async fn overlapping_refreshes_spend_a_rotating_token_once() {
+        let (manager, mock, endpoint) = rotating().await;
+
+        let (one, two) = tokio::join!(manager.refresh_at(&endpoint), manager.refresh_at(&endpoint));
+        for token in [one.unwrap(), two.unwrap()] {
+            assert_eq!(token.access_token.expose_secret(), "at-2");
+            assert_eq!(token.refresh_token.unwrap().expose_secret(), "rt-2");
+        }
+        // A later call is a renewal of its own.
+        let third = manager.refresh_at(&endpoint).await.unwrap();
+        assert_eq!(third.access_token.expose_secret(), "at-3");
+
+        let sent: Vec<_> = mock
+            .journal()
+            .await
+            .iter()
+            .map(|request| request.body_json().unwrap()["refresh_token"].clone())
+            .collect();
+        assert_eq!(sent, ["rt-1", "rt-2"]);
+    }
+
+    #[tokio::test]
+    async fn a_sign_out_during_a_refresh_stands() {
+        let (manager, _mock, endpoint) = rotating().await;
+
+        let (renewed, ()) = tokio::join!(manager.refresh_at(&endpoint), manager.clear_token());
+
+        assert_eq!(renewed.unwrap().access_token.expose_secret(), "at-2");
+        assert!(manager.get_access_token().await.is_none());
     }
 
     #[tokio::test]

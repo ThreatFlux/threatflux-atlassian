@@ -11,7 +11,7 @@ use super::issue::check_count;
 use super::{JiraV3, V3User};
 use crate::client::{Idempotency, TransportRequest};
 use crate::error::Result;
-use crate::rest::{null_as_default, OffsetPage};
+use crate::rest::{null_as_default, repeats, OffsetPage, Page};
 
 /// The most issues one bulk operation takes.
 pub const MAX_BULK_ISSUES: usize = 1_000;
@@ -106,6 +106,18 @@ pub struct BulkTransitions {
     /// Members this crate does not model, kept as Atlassian sent them.
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
+}
+
+impl Page for BulkTransitions {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        repeats(
+            self.starting_after.as_deref(),
+            sent("startingAfter").as_deref(),
+        ) || repeats(
+            self.ending_before.as_deref(),
+            sent("endingBefore").as_deref(),
+        )
+    }
 }
 
 /// Which page of transitions to read. Set one of the two at most.
@@ -441,7 +453,9 @@ impl JiraV3<'_> {
         };
         let segments = ["rest", "api", "3", "bulk", "issues", "transition"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

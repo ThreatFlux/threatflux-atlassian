@@ -150,9 +150,22 @@ impl<'a> TransportRequest<'a> {
         self
     }
 
-    /// The query parameters, in the order they were attached.
-    pub(crate) fn query_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.query.iter().copied()
+    /// Looks up the text this request sends under a name, in its query or in its JSON
+    /// body. It outlives the request, which sending uses up.
+    pub(crate) fn sent(&self) -> impl Fn(&str) -> Option<String> + use<'a> {
+        let query = self.query.clone();
+        let body = match self.payload {
+            Payload::Json(body) => Some(body),
+            Payload::Empty | Payload::Multipart(_) => None,
+        };
+        move |name| {
+            query
+                .iter()
+                .find(|(sent, _)| *sent == name)
+                .map(|(_, value)| *value)
+                .or_else(|| body?.get(name)?.as_str())
+                .map(str::to_owned)
+        }
     }
 
     /// Attach request headers beyond the ones the transport sets itself.
@@ -410,10 +423,11 @@ impl Transport {
             request.idempotency()
         );
 
-        // A header the caller added could be a secret for this host alone, and
+        // A header or a body the caller added could be meant for this host alone, and
         // reqwest would take it along to another one.
-        let follows_redirects =
-            request.method == Method::GET && request.headers.keys().all(|name| name == ACCEPT);
+        let follows_redirects = request.method == Method::GET
+            && matches!(request.payload, Payload::Empty)
+            && request.headers.keys().all(|name| name == ACCEPT);
         let client = if follows_redirects {
             &self.reader
         } else {

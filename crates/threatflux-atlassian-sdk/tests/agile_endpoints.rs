@@ -46,7 +46,7 @@ fn issues() -> Value {
             "fields": {"summary": "Bug report", "flagged": true},
             "changelog": {"histories": []}
         }],
-        "nextPageToken": "CAEaAggB",
+        "nextPageToken": "CAEaAggC",
         "isLast": false
     })
 }
@@ -315,7 +315,7 @@ async fn issue_lists_use_the_routes_that_page_by_token() {
             assert_eq!(page.issues[0].key, "HSP-1");
             assert_eq!(page.issues[0].fields.summary.as_deref(), Some("Bug report"));
             assert!(page.issues[0].other.contains_key("changelog"));
-            assert_eq!(page.next_page_token.as_deref(), Some("CAEaAggB"));
+            assert_eq!(page.next_page_token.as_deref(), Some("CAEaAggC"));
         };
     }
 

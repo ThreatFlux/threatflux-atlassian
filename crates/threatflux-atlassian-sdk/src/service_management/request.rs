@@ -108,6 +108,14 @@ fn feedback_body(rating: u8, comment: Option<&str>) -> Result<Value> {
     Ok(body)
 }
 
+/// The body of a request to raise or to check.
+fn request_body(request: &CreateCustomerRequest) -> Result<Value> {
+    if let Some(form) = &request.form {
+        form.validate()?;
+    }
+    Ok(serde_json::to_value(request)?)
+}
+
 impl ServiceManagement<'_> {
     /// Lists customer requests, the one with the latest activity first. `GET
     /// /rest/servicedeskapi/request`.
@@ -151,9 +159,10 @@ impl ServiceManagement<'_> {
     ///
     /// # Errors
     ///
-    /// Whatever the transport returns.
+    /// [`AtlassianError::Validation`] for a form answer whose rich text breaks the
+    /// nesting rules, before anything is sent. Otherwise whatever the transport returns.
     pub async fn create_request(&self, request: &CreateCustomerRequest) -> Result<CustomerRequest> {
-        let body = serde_json::to_value(request)?;
+        let body = request_body(request)?;
         let segments = ["rest", "servicedeskapi", "request"];
         self.transport
             .store(
@@ -174,13 +183,14 @@ impl ServiceManagement<'_> {
     ///
     /// # Errors
     ///
-    /// Whatever the transport returns, which includes a 400 for a request that is not
-    /// valid.
+    /// [`AtlassianError::Validation`] for a form answer whose rich text breaks the
+    /// nesting rules, before anything is sent. Otherwise whatever the transport returns,
+    /// which includes a 400 for a request that is not valid.
     pub async fn validate_request(
         &self,
         request: &CreateCustomerRequest,
     ) -> Result<RequestValidation> {
-        let body = serde_json::to_value(request)?;
+        let body = request_body(request)?;
         let segments = ["rest", "servicedeskapi", "request", "validate"];
         self.transport
             .fetch(

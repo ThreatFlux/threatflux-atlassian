@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::adf::AdfDocument;
 use crate::error::Result;
 use crate::link::cursor_in_link;
-use crate::rest::{id_as_text, next_offset, null_as_default, starts_too_early};
+use crate::rest::{id_as_text, next_offset, null_as_default, repeats, starts_too_early};
 
 /// Reads an id that can be missing, and that v1 replies write as a number.
 fn optional_id<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
@@ -58,8 +58,7 @@ impl<T> CursorPage<T> {
 
 impl<T> crate::rest::Page for CursorPage<T> {
     fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
-        let next = self.next_cursor();
-        next.is_some() && next == sent("cursor")
+        repeats(self.next_cursor().as_deref(), sent("cursor").as_deref())
     }
 }
 
@@ -104,8 +103,7 @@ impl<T> ResultPage<T> {
 
 impl<T> crate::rest::Page for ResultPage<T> {
     fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
-        let next = self.next_cursor();
-        (next.is_some() && next == sent("cursor"))
+        repeats(self.next_cursor().as_deref(), sent("cursor").as_deref())
             || starts_too_early(self.start, self.results.len(), sent("start"))
     }
 }

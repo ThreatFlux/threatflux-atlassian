@@ -19,9 +19,14 @@ use crate::error::{AtlassianError, Result};
 /// offset (CONFCLOUD-81834 is one). A caller that loops over such a list would
 /// never finish, and would collect the same items over and over.
 pub trait Page {
-    /// Whether this page leads back to the request it answers. `sent` gives the value
-    /// of a query parameter of that request.
+    /// Whether this page leads back to the request it answers. `sent` gives a value
+    /// the request carried, in its query or its JSON body.
     fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool;
+}
+
+/// Whether the page after this one is the one that was asked for.
+pub fn repeats(next: Option<&str>, sent: Option<&str>) -> bool {
+    next.is_some() && next == sent
 }
 
 /// Whether a page that holds items starts before the offset that was asked for.
@@ -42,17 +47,9 @@ impl Transport {
         &self,
         request: TransportRequest<'_>,
     ) -> Result<T> {
-        let sent: Vec<(String, String)> = request
-            .query_pairs()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect();
+        let sent = request.sent();
         let page: T = self.fetch(request).await?;
-        let value_of = |name: &str| {
-            sent.iter()
-                .find(|(sent, _)| sent == name)
-                .map(|(_, value)| value.clone())
-        };
-        if page.is_stuck(&value_of) {
+        if page.is_stuck(&sent) {
             return Err(AtlassianError::jira_api(
                 "the list did not advance to the page it was asked for, so reading on would repeat it",
                 None,
@@ -80,8 +77,10 @@ impl Transport {
         let response = self.send(request).await?;
         let status = response.status();
         response.json().await.map_err(|cause| {
-            error!("Atlassian accepted a write with HTTP {status} but its reply could not be read, so do not send it again blindly: {cause}");
-            cause.into()
+            // Converted first, because the cause names the address with its query.
+            let error = AtlassianError::from(cause);
+            error!("Atlassian accepted a write with HTTP {status} but its reply could not be read, so do not send it again blindly: {error}");
+            error
         })
     }
 

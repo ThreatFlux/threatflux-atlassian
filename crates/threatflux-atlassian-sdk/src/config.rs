@@ -1458,6 +1458,7 @@ mod tests {
         let _url = EnvGuard::set("JIRA_URL", "https://api.atlassian.com/ex/jira/1122");
         let _token = EnvGuard::set("JIRA_API_TOKEN", "service-account-token");
         let _username = EnvGuard::unset("JIRA_USERNAME");
+        let _default = EnvGuard::unset("JIRA_AUTH_SCHEME");
         assert!(
             AtlassianConfig::from_env().is_err(),
             "Basic needs a username"
@@ -1737,6 +1738,7 @@ mod tests {
             EnvGuard::unset("ENV_FILE_ENCRYPTED_PATH"),
             EnvGuard::unset("JIRA_VERIFY_SSL"),
             EnvGuard::unset("JIRA_HOST_POLICY"),
+            EnvGuard::unset("JIRA_AUTH_SCHEME"),
         ]
     }
 

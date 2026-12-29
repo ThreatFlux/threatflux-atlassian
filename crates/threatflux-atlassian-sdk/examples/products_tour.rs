@@ -12,23 +12,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = AtlassianClient::from_env()?;
 
     // Jira v3: what an issue needs before it can be created.
-    for issue_type in client
-        .v3()
-        .list_create_issue_types(&project, 0)
-        .await?
-        .issue_types
-    {
-        let fields = client
-            .v3()
-            .list_create_fields(&project, &issue_type.id, 0)
-            .await?;
-        let required: Vec<_> = fields
-            .fields
-            .iter()
-            .filter(|field| field.required == Some(true))
-            .filter_map(|field| field.name.as_deref())
-            .collect();
-        println!("{:?} needs {required:?}", issue_type.name);
+    let v3 = client.v3();
+    let mut types_from = Some(0);
+    while let Some(start) = types_from {
+        let types = v3.list_create_issue_types(&project, start).await?;
+        types_from = types.next_start_at();
+        for issue_type in types.issue_types {
+            let mut required = Vec::new();
+            let mut fields_from = Some(0);
+            while let Some(start) = fields_from {
+                let page = v3
+                    .list_create_fields(&project, &issue_type.id, start)
+                    .await?;
+                fields_from = page.next_start_at();
+                required.extend(
+                    page.fields
+                        .into_iter()
+                        .filter(|field| field.required == Some(true))
+                        .filter_map(|field| field.name),
+                );
+            }
+            println!("{:?} needs {required:?}", issue_type.name);
+        }
     }
 
     // Jira Software: the active sprint of each Scrum board.

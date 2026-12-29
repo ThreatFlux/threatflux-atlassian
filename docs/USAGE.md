@@ -10,6 +10,7 @@ Install the latest published [SDK crate](https://crates.io/crates/threatflux-atl
 ```bash
 cargo add threatflux-atlassian-sdk
 cargo add tokio --features macros,rt-multi-thread
+cargo add serde_json # for the examples that read or build JSON
 ```
 
 For unreleased source, pin a reviewed full commit rather than a moving branch or assuming a GitHub release tag equals
