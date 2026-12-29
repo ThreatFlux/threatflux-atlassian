@@ -253,7 +253,8 @@ jobs:
           IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
         run: docker pull "${REGISTRY}/${IMAGE_NAME}@${IMAGE_DIGEST}"
 
-      - name: Run Trivy scanner (informational findings)
+      - name: Run Trivy scanner
+        id: trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
@@ -264,7 +265,9 @@ jobs:
           output: "trivy-results.sarif"
           severity: "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
           vuln-type: "os,library"
-          exit-code: "0"
+          exit-code: "1"
+        # The report is checked and uploaded first; a later step fails the job.
+        continue-on-error: true
 
       - name: Validate Trivy report
         run: |
@@ -284,6 +287,12 @@ jobs:
         with:
           sarif_file: "trivy-results.sarif"
         if: always() && hashFiles('trivy-results.sarif') != ''
+
+      - name: Require clean vulnerability scan
+        if: steps.trivy.outcome != 'success'
+        run: |
+          echo "::error::The image scan failed or found a vulnerability. See the Trivy scanner step."
+          exit 1
 
       # Every platform the build produced is smoke-tested: pull requests and
       # branch builds are amd64 only, version tags also publish arm64, which
