@@ -56,7 +56,6 @@ pub use crate::oauth_timestamp::{OAuthTimestamp, ParseOAuthTimestampError};
 use crate::secret::SecretString;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
@@ -92,6 +91,9 @@ pub struct OAuthConfig {
     /// OAuth scopes requested
     pub scopes: Vec<String>,
     /// PKCE code verifier for enhanced security
+    ///
+    /// Set together with [`state`](Self::state), it lets a new [`AuthManager`] finish a
+    /// sign-in that another one started.
     pub code_verifier: Option<SecretString>,
     /// State parameter for CSRF protection
     pub state: Option<String>,
@@ -266,6 +268,15 @@ impl AccessToken {
     }
 }
 
+/// A sign-in whose callback has not arrived.
+#[derive(Debug, Clone)]
+struct PendingSignIn {
+    /// The state its URL carries, which the callback has to bring back.
+    state: String,
+    /// The PKCE secret its URL carries the challenge of.
+    code_verifier: SecretString,
+}
+
 /// What one sign-in obtained, and which sign-in it was.
 #[derive(Debug, Clone, Default)]
 struct Session {
@@ -273,6 +284,9 @@ struct Session {
     number: u64,
     /// The token, or none before a sign-in and after a sign-out.
     token: Option<AccessToken>,
+    /// The sign-in that would replace this session. It ends with the session, so a
+    /// callback that arrives after a sign-out finds nothing to complete.
+    pending: Option<PendingSignIn>,
 }
 
 impl Session {
@@ -290,10 +304,14 @@ impl Session {
         }
     }
 
-    /// Ends this session and starts the next one with `token`.
+    /// Ends this session, with any sign-in begun in it, and starts the next one with
+    /// `token`.
     fn replace(&mut self, token: Option<AccessToken>) {
-        self.number += 1;
-        self.token = token;
+        *self = Self {
+            number: self.number + 1,
+            token,
+            pending: None,
+        };
     }
 }
 
@@ -305,7 +323,7 @@ pub struct AuthManager {
     /// HTTP client for token requests
     client: reqwest::Client,
     /// The sign-in in force
-    session: Arc<RwLock<Session>>,
+    session: RwLock<Session>,
     /// Held from reading a refresh token until its successor is stored
     renewal: Mutex<()>,
     /// How much of a failing token-endpoint response may reach an error
@@ -316,7 +334,7 @@ pub struct AuthManager {
 
 impl AuthManager {
     /// Create new authorization manager
-    pub fn new(config: OAuthConfig) -> Self {
+    pub fn new(mut config: OAuthConfig) -> Self {
         // A token request carries the client secret in its body, so it goes to the
         // configured endpoint and nowhere a redirect points.
         let client = reqwest::Client::builder()
@@ -330,7 +348,14 @@ impl AuthManager {
                 );
                 reqwest::Client::new()
             });
-        let session = Arc::new(RwLock::new(Session::default()));
+        let pending = config.state.take().zip(config.code_verifier.take());
+        let session = RwLock::new(Session {
+            pending: pending.map(|(state, code_verifier)| PendingSignIn {
+                state,
+                code_verifier,
+            }),
+            ..Session::default()
+        });
 
         Self {
             config,
@@ -363,13 +388,11 @@ impl AuthManager {
 
     /// Start from a token obtained earlier, such as one read back from storage.
     ///
-    /// Any token the manager already held is replaced.
+    /// Any token the manager already held is replaced, and a sign-in that was waiting
+    /// for its callback is dropped.
     #[must_use]
     pub fn with_token(mut self, token: AccessToken) -> Self {
-        self.session = Arc::new(RwLock::new(Session {
-            number: 0,
-            token: Some(token),
-        }));
+        self.session.get_mut().replace(Some(token));
         self
     }
 
@@ -444,7 +467,8 @@ impl AuthManager {
     /// Carries the parameters Atlassian documents, `prompt=consent` included, and a
     /// PKCE challenge beside them. The state and the verifier are kept for
     /// [`exchange_code_for_token`](Self::exchange_code_for_token), so the same
-    /// manager has to finish what it starts.
+    /// manager has to finish what it starts. Only the newest URL can be finished, and
+    /// [`clear_token`](Self::clear_token) drops that one too.
     pub fn generate_authorization_url(&mut self) -> Result<String> {
         info!("Generating an OAuth authorization URL");
 
@@ -455,8 +479,10 @@ impl AuthManager {
         // Generate state parameter for CSRF protection
         let state = uuid::Uuid::new_v4().to_string();
 
-        self.config.code_verifier = Some(code_verifier);
-        self.config.state = Some(state.clone());
+        self.session.get_mut().pending = Some(PendingSignIn {
+            state: state.clone(),
+            code_verifier,
+        });
 
         let mut auth_url = self.config.authorization_endpoint.clone();
 
@@ -484,8 +510,8 @@ impl AuthManager {
     /// # Errors
     ///
     /// [`AtlassianError::Authentication`] if the callback does not match the sign-in, if
-    /// Atlassian refuses the code, or if [`clear_token`](Self::clear_token) or another
-    /// sign-in overtook this one. Otherwise whatever the transport returns.
+    /// that sign-in is complete or was ended by [`clear_token`](Self::clear_token), if
+    /// Atlassian refuses the code, or if a sign-out or another sign-in overtook this one. Otherwise whatever the transport returns.
     pub async fn exchange_code_for_token(
         &self,
         auth_response: AuthorizationResponse,
@@ -504,32 +530,29 @@ impl AuthManager {
     ) -> Result<AccessToken> {
         info!("Exchanging authorization code for access token");
 
-        // Validate state parameter
-        let expected_state = self
-            .config
-            .state
-            .as_ref()
-            .ok_or_else(|| AtlassianError::auth("No state to check the callback against"))?;
-        if auth_response.state.as_ref() != Some(expected_state) {
+        // One read, so that the callback is checked against the session it would end.
+        let (started, pending) = {
+            let session = self.session.read().await;
+            (session.number, session.pending.clone())
+        };
+        let pending = pending.ok_or_else(|| {
+            AtlassianError::auth(
+                "No state to check the callback against: no sign-in is waiting for one",
+            )
+        })?;
+        if auth_response.state.as_ref() != Some(&pending.state) {
             return Err(AtlassianError::auth(
                 "Invalid state parameter - possible CSRF attack",
             ));
         }
 
-        let code_verifier = self
-            .config
-            .code_verifier
-            .as_ref()
-            .ok_or_else(|| AtlassianError::auth("Code verifier not found"))?;
-
-        let started = self.session.read().await.number;
         let request = TokenRequest {
             grant_type: "authorization_code",
             client_id: &self.config.client_id,
             client_secret: self.client_secret(),
             code: Some(auth_response.code.expose_secret()),
             redirect_uri: Some(self.config.redirect_uri.as_str()),
-            code_verifier: Some(code_verifier.expose_secret()),
+            code_verifier: Some(pending.code_verifier.expose_secret()),
             refresh_token: None,
         };
         let access_token = self
@@ -719,6 +742,9 @@ impl AuthManager {
     }
 
     /// Clear stored token
+    ///
+    /// Ends the session as a whole: a refresh or a code exchange under way fails, and the
+    /// callback of a URL generated earlier is refused.
     pub async fn clear_token(&self) {
         self.session.write().await.replace(None);
         info!("Cleared stored access token");
@@ -800,6 +826,16 @@ mod tests {
         )
     }
 
+    /// What Atlassian calls the redirect URI with after the user grants access at `url`.
+    fn callback_of(url: &str) -> AuthorizationResponse {
+        let url = Url::parse(url).unwrap();
+        let state = url.query_pairs().find(|(name, _)| name == "state");
+        AuthorizationResponse {
+            code: SecretString::from("the-code"),
+            state: state.map(|(_, state)| state.into_owned()),
+        }
+    }
+
     #[test]
     fn the_authorization_url_carries_every_documented_parameter() {
         let mut manager = manager();
@@ -818,7 +854,8 @@ mod tests {
         ] {
             assert_eq!(query.get(name).map(String::as_str), Some(value), "{name}");
         }
-        assert_eq!(query.get("state"), manager.config.state.as_ref());
+        let pending = manager.session.get_mut().pending.take().unwrap();
+        assert_eq!(query.get("state"), Some(&pending.state));
         assert!(!url.as_str().contains("s3cr3t"));
     }
 
@@ -895,20 +932,16 @@ mod tests {
         let endpoint = Url::parse(&mock.url("/oauth/token")).unwrap();
         let mut manager = manager();
         assert!(manager.refresh_at(&endpoint).await.is_err(), "no token yet");
-        manager.generate_authorization_url().unwrap();
-        let callback = |state: Option<String>| AuthorizationResponse {
-            code: SecretString::from("the-code"),
-            state,
-        };
+        let url = manager.generate_authorization_url().unwrap();
+        let mut forged = callback_of(&url);
+        forged.state = Some("forged".to_string());
 
-        let forged = manager
-            .exchange_at(&endpoint, callback(Some("forged".to_string())))
-            .await;
+        let forged = manager.exchange_at(&endpoint, forged).await;
         assert!(forged.unwrap_err().to_string().contains("CSRF"));
         assert!(mock.journal().await.is_empty());
 
         let first = manager
-            .exchange_at(&endpoint, callback(manager.config.state.clone()))
+            .exchange_at(&endpoint, callback_of(&url))
             .await
             .unwrap();
         assert_eq!(first.access_token.expose_secret(), "at-1");
@@ -1034,11 +1067,7 @@ mod tests {
     #[tokio::test]
     async fn a_sign_in_that_a_sign_out_overtakes_is_discarded() {
         let (mut manager, _mock, endpoint) = rotating().await;
-        manager.generate_authorization_url().unwrap();
-        let callback = AuthorizationResponse {
-            code: SecretString::from("the-code"),
-            state: manager.config.state.clone(),
-        };
+        let callback = callback_of(&manager.generate_authorization_url().unwrap());
 
         let (signed_in, ()) = tokio::join!(
             manager.exchange_at(&endpoint, callback),
@@ -1047,6 +1076,78 @@ mod tests {
 
         assert!(signed_in.unwrap_err().to_string().contains("superseded"));
         assert!(manager.get_access_token().await.is_none());
+    }
+
+    /// Asserts that `callback` is refused with `reason`, before a token is asked for.
+    async fn assert_refused(
+        manager: &AuthManager,
+        (mock, endpoint): (&threatflux_atlassian_testkit::jira_mock::JiraMock, &Url),
+        callback: AuthorizationResponse,
+        reason: &str,
+    ) {
+        let asked = mock.journal().await.len();
+        let error = manager.exchange_at(endpoint, callback).await.unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(mock.journal().await.len(), asked);
+    }
+
+    #[tokio::test]
+    async fn a_callback_that_arrives_after_a_sign_out_is_refused() {
+        let (mut manager, mock, endpoint) = rotating().await;
+        let stale = manager.generate_authorization_url().unwrap();
+        manager.clear_token().await;
+
+        let server = (&mock, &endpoint);
+        assert_refused(&manager, server, callback_of(&stale), "No state").await;
+        assert!(manager.get_access_token().await.is_none());
+
+        // The stale callback cannot complete the next sign-in either.
+        let fresh = manager.generate_authorization_url().unwrap();
+        assert_refused(&manager, server, callback_of(&stale), "Invalid state").await;
+        assert!(manager.get_access_token().await.is_none());
+
+        let token = manager.exchange_at(&endpoint, callback_of(&fresh)).await;
+        assert_eq!(token.unwrap().access_token.expose_secret(), "at-2");
+        assert!(manager.is_token_valid().await);
+
+        // A completed sign-in is not completed twice.
+        assert_refused(&manager, server, callback_of(&fresh), "No state").await;
+        assert!(manager.is_token_valid().await);
+    }
+
+    #[tokio::test]
+    async fn a_restored_token_outlives_the_sign_in_begun_before_it() {
+        let (mut manager, mock, endpoint) = rotating().await;
+        let stale = manager.generate_authorization_url().unwrap();
+        let held = manager.get_access_token().await.unwrap();
+        let manager = manager.with_token(held);
+
+        assert_refused(
+            &manager,
+            (&mock, &endpoint),
+            callback_of(&stale),
+            "No state",
+        )
+        .await;
+        assert!(manager.get_access_token().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_can_be_finished_from_its_saved_state_and_verifier() {
+        let (_, mock, endpoint) = rotating().await;
+        let mut config = manager().config;
+        config.state = Some("saved-state".to_string());
+        config.code_verifier = Some(SecretString::from("saved-verifier"));
+        let manager = AuthManager::new(config);
+
+        let callback = AuthorizationResponse {
+            code: SecretString::from("the-code"),
+            state: Some("saved-state".to_string()),
+        };
+        manager.exchange_at(&endpoint, callback).await.unwrap();
+
+        let sent = mock.journal().await.remove(0).body_json().unwrap();
+        assert_eq!(sent["code_verifier"], "saved-verifier");
     }
 
     #[tokio::test]
@@ -1079,8 +1180,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_callback_is_refused_when_there_is_no_state_to_check() {
-        let mut manager = manager();
-        manager.config.code_verifier = Some(SecretString::from("verifier"));
+        let mut config = manager().config;
+        config.code_verifier = Some(SecretString::from("verifier"));
+        let manager = AuthManager::new(config);
 
         let error = manager
             .exchange_code_for_token(AuthorizationResponse {
@@ -1332,14 +1434,12 @@ mod tests {
         );
         manager.generate_authorization_url().unwrap();
 
-        let verifier = manager
-            .config
-            .code_verifier
-            .as_ref()
-            .expect("the flow stores a verifier")
-            .expose_secret()
-            .to_string();
-        let rendered = format!("{:?}", manager.config);
+        let pending = manager.session.get_mut().pending.clone();
+        let verifier = pending.expect("the flow stores a verifier").code_verifier;
+        let mut config = manager.config.clone();
+        config.code_verifier = Some(verifier.clone());
+        let verifier = verifier.expose_secret().to_string();
+        let rendered = format!("{config:?} {manager:?}");
 
         assert!(!rendered.contains(&verifier), "rendered: {rendered}");
         assert!(rendered.contains("test-client-id"), "rendered: {rendered}");

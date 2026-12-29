@@ -28,7 +28,8 @@ the notes of its GitHub Release.
 - `AuthManager` follows Atlassian's documented OAuth 2.0 (3LO) flow: the token and refresh requests are JSON and carry
   the client secret, and the authorization URL asks for `prompt=consent`.
 - Overlapping `AuthManager::refresh_token` calls share one renewal. Each used to spend the same single-use refresh token.
-  A refresh that a sign-out or a new sign-in overtakes is an error, and its token is discarded.
+  A refresh that a sign-out or a new sign-in overtakes is an error, and its token is discarded. A sign-out also ends a
+  sign-in that is waiting for its callback, and a callback completes only the newest sign-in, once.
 - A request to Atlassian's sign-in service gives up after a minute, or after `AuthManager::with_timeout`. It had no limit.
 - `AtlassianError::status_code` answers for every error that came from a response, not only for `Http`. It is no longer
   a `const fn`.
