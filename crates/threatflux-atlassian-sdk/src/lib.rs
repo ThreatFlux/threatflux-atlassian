@@ -92,6 +92,7 @@ pub use search::{
 };
 pub use secret::SecretString;
 pub use types::*;
+pub use upload::UploadFile;
 
 // Internal modules
 pub mod adf;
@@ -99,8 +100,10 @@ pub mod agile;
 pub mod auth;
 pub mod client;
 pub mod config;
+pub mod confluence;
 pub mod error;
 pub mod jql;
+mod link;
 mod oauth_timestamp;
 pub mod raw;
 mod rest;
@@ -108,6 +111,7 @@ mod retry;
 pub mod search;
 pub mod secret;
 pub mod types;
+mod upload;
 pub mod v3;
 
 // Re-export commonly used external types
