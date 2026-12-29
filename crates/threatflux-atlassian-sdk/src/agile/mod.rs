@@ -49,16 +49,16 @@ pub use model::{
     Board, BoardConfiguration, BoardIssuePage, BoardIssueQuery, BoardLocation, BoardProject,
     BoardQuery, BoardVersion, Column, ColumnConfig, CreateBoard, CreateBoardLocation, CreateSprint,
     Epic, EpicColor, EpicQuery, Estimation, EstimationField, IssueCount, IssueEstimation,
-    OffsetQuery, QuickFilter, Ranking, Reference, Sprint, SprintQuery, SubQuery, UpdateEpic,
-    UpdateSprint, VersionQuery,
+    OffsetQuery, QuickFilter, RankOutcome, RankedIssue, Ranking, Reference, Sprint, SprintQuery,
+    SubQuery, UpdateEpic, UpdateSprint, VersionQuery,
 };
 
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::client::{Idempotency, Transport, TransportRequest};
 use crate::error::{AtlassianError, Result};
-use crate::rest::OffsetPage;
+use crate::rest::{read_accepted, OffsetPage};
 
 /// The most issues Jira moves or ranks in one call.
 pub const MAX_ISSUES_PER_MOVE: usize = 50;
@@ -691,18 +691,26 @@ impl<'a> JiraSoftware<'a> {
     /// Ranks up to [`MAX_ISSUES_PER_MOVE`] issues before or after another one. `PUT
     /// /rest/agile/1.0/issue/rank`.
     ///
-    /// Jira answers 207 when only some of the issues could be ranked, which this
-    /// reports as a success. Read the board again where that matters.
+    /// Jira can rank some of the issues and refuse others, and that is not an error here:
+    /// see [`RankOutcome::refused`].
     ///
     /// # Errors
     ///
     /// [`AtlassianError::Validation`] if the number of issues is out of range, before anything is sent. Otherwise whatever the transport returns.
-    pub async fn rank_issues(&self, issues: &[&str], position: &RankPosition) -> Result<()> {
+    pub async fn rank_issues(
+        &self,
+        issues: &[&str],
+        position: &RankPosition,
+    ) -> Result<RankOutcome> {
         let body = move_body(issues, Some(position))?;
         let segments = ["rest", "agile", "1.0", "issue", "rank"];
-        self.transport
-            .apply(TransportRequest::new(Method::PUT, &segments, Idempotency::Safe).json(&body))
-            .await
+        let request = TransportRequest::new(Method::PUT, &segments, Idempotency::Safe).json(&body);
+        let response = self.transport.send(request).await?;
+        if response.status() == StatusCode::MULTI_STATUS {
+            read_accepted(response).await
+        } else {
+            Ok(RankOutcome::default())
+        }
     }
 
     /// Reads an epic. `GET /rest/agile/1.0/epic/{epic}`.

@@ -46,6 +46,7 @@ use tracing::info;
 
 use crate::client::{AtlassianClient, Idempotency, TransportRequest};
 use crate::error::{AtlassianError, Result};
+use crate::rest::accepted_but_unread;
 
 /// Headers the transport owns, which a caller may not replace.
 ///
@@ -324,10 +325,18 @@ impl AtlassianClient {
                 Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
             })
             .collect();
+        let is_write = request.method != ApiMethod::Get && !request.read_only;
+        let body = response.bytes().await.map_err(|cause| {
+            if is_write {
+                accepted_but_unread(status, cause)
+            } else {
+                cause.into()
+            }
+        })?;
         Ok(ApiResponse {
             status,
             headers,
-            body: response.bytes().await?.to_vec(),
+            body: body.to_vec(),
         })
     }
 }
@@ -471,5 +480,48 @@ mod tests {
             response.header("Set-Cookie"),
             Some("session=sentinel-cookie")
         );
+    }
+
+    /// The connection breaks after the status arrived, so the write was made.
+    #[tokio::test]
+    async fn a_write_whose_reply_breaks_off_says_that_it_was_accepted() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = async {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                assert!(stream.read(&mut request).await.unwrap() > 0);
+                stream
+                    .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 99\r\n\r\n{\"id\"")
+                    .await
+                    .unwrap();
+            }
+        };
+        let config = AtlassianConfig::builder()
+            .base_url(format!("http://{address}"))
+            .username("test@example.com")
+            .api_token("test-token")
+            .host_policy(HostPolicy::Loopback)
+            .build()
+            .unwrap();
+        let client = AtlassianClient::new(config).unwrap();
+        let calls = async {
+            let path = ["rest", "api", "3", "thing"];
+            let write = client
+                .request(&ApiRequest::new(ApiMethod::Post, path))
+                .await;
+            let read = client.request(&ApiRequest::get(path)).await;
+            (write.unwrap_err(), read.unwrap_err())
+        };
+
+        let ((), (write, read)) = tokio::join!(server, calls);
+
+        assert!(write.to_string().contains("accepted a write"), "{write}");
+        assert_eq!(write.status_code(), Some(201));
+        assert!(!write.is_retryable());
+        assert!(!read.to_string().contains("accepted a write"), "{read}");
     }
 }

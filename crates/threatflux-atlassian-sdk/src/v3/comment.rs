@@ -30,6 +30,7 @@ use serde_json::Value;
 use super::model::V3User;
 use crate::adf::{AdfDocument, RichText};
 use crate::error::{AtlassianError, Result};
+use crate::rest::{starts_too_early, Page};
 
 /// What [`V3AddCommentRequest::into_wire`] fails with on an empty body.
 ///
@@ -124,6 +125,15 @@ pub struct V3CommentPage {
     /// How many comments the issue has in total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+}
+
+impl Page for V3CommentPage {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        // A page that does not say where it starts counts as the first one, as it does
+        // for the offset after it.
+        let start = Some(self.start_at.unwrap_or(0));
+        starts_too_early(start, self.comments.len(), sent("startAt"))
+    }
 }
 
 impl V3CommentPage {

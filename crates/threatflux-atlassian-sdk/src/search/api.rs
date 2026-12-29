@@ -349,7 +349,7 @@ impl AtlassianClient {
         if !params.is_empty() {
             request = request.query(&params);
         }
-        Ok(self.transport().send(request).await?.json().await?)
+        self.transport().fetch_page(request).await
     }
 
     /// Validates `request`, then sends it to `POST /rest/api/3/search/jql`.

@@ -616,7 +616,7 @@ impl<'a> JiraV3<'a> {
             request = request.query(&params);
         }
 
-        let page: V3CommentPage = self.transport.send(request).await?.json().await?;
+        let page: V3CommentPage = self.transport.fetch_page(request).await?;
         if page.total_disagrees() {
             warn!(
                 comments = page.comments.len(),

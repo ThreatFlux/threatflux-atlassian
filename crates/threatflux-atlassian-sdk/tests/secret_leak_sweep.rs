@@ -491,8 +491,8 @@ fn an_accepted_write_with_an_unreadable_reply_logs_no_query_value() {
     });
 
     let error = result.expect_err("the reply is not JSON").to_string();
-    assert!(log.contains("accepted a write"), "the log says so: {log}");
     for text in [&log, &error] {
+        assert!(text.contains("accepted a write with HTTP 200"), "{text}");
         assert!(!text.contains("canaryestimate"), "{text}");
     }
 }

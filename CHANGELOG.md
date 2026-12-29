@@ -29,6 +29,7 @@ the notes of its GitHub Release.
   the client secret, and the authorization URL asks for `prompt=consent`.
 - Overlapping `AuthManager::refresh_token` calls share one renewal. Each used to spend the same single-use refresh token.
   A refresh that a sign-out or a new sign-in overtakes is an error, and its token is discarded.
+- A request to Atlassian's sign-in service gives up after a minute, or after `AuthManager::with_timeout`. It had no limit.
 - `AtlassianError::status_code` answers for every error that came from a response, not only for `Http`. It is no longer
   a `const fn`.
 
@@ -53,7 +54,8 @@ the notes of its GitHub Release.
   organizations and knowledge base articles.
 - `UploadFile`, a file to send to either of them, from memory or from a path.
 - A list that hands out the cursor it was just asked with, or serves an earlier page than the one asked for, is an error
-  in the typed clients. A loop over it would never end.
+  in the typed clients, `search_projects` and `get_comments`. A loop over it would never end.
+- The error for a write that Atlassian accepted and whose reply could not be read says so, and carries the status.
 - Typed, validated ADF writes for the nodes and marks named under *Changed*, in descriptions, comments and worklogs.
 - Much more of Jira's v3 API on `AtlassianClient::v3`:
   - issues: delete, create and edit screens, bulk create, bulk read, history, archiving, transitions, assignment and

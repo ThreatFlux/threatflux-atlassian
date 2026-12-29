@@ -57,6 +57,7 @@ use crate::secret::SecretString;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -309,6 +310,8 @@ pub struct AuthManager {
     renewal: Mutex<()>,
     /// How much of a failing token-endpoint response may reach an error
     diagnostics: DiagnosticsPolicy,
+    /// How long one request may take
+    timeout: Duration,
 }
 
 impl AuthManager {
@@ -335,7 +338,16 @@ impl AuthManager {
             session,
             renewal: Mutex::new(()),
             diagnostics: DiagnosticsPolicy::default(),
+            timeout: Duration::from_mins(1),
         }
+    }
+
+    /// Choose how long a request to Atlassian's sign-in service may take. One minute if
+    /// it is not set.
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     /// Choose how much of a failing token-endpoint response may reach an error.
@@ -571,6 +583,7 @@ impl AuthManager {
         let response = self
             .client
             .get(endpoint)
+            .timeout(self.timeout)
             .bearer_auth(token.access_token.expose_secret())
             .header("Accept", "application/json")
             .send()
@@ -603,6 +616,7 @@ impl AuthManager {
         let response = self
             .client
             .post(endpoint.as_str())
+            .timeout(self.timeout)
             .json(request)
             .send()
             .await?;
@@ -623,6 +637,10 @@ impl AuthManager {
     ///
     /// Calls that overlap share one renewal: a call that waited for another returns the
     /// token that one obtained, because the refresh token it meant to use is spent.
+    ///
+    /// Do not drop the future halfway, as a deadline around it would: Atlassian can have
+    /// retired the old refresh token by then, and the new one would be lost. Set a limit
+    /// with [`with_timeout`](Self::with_timeout) instead.
     ///
     /// # Errors
     ///
@@ -960,6 +978,27 @@ mod tests {
             .map(|request| request.body_json().unwrap()["refresh_token"].clone())
             .collect();
         assert_eq!(sent, ["rt-1", "rt-2"]);
+    }
+
+    #[tokio::test]
+    async fn a_token_endpoint_that_never_answers_blocks_nobody_for_good() {
+        use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+        let (manager, _mock, _endpoint) = rotating().await;
+        let manager = manager.with_timeout(Duration::from_millis(100));
+        let silent = JiraMock::start().await;
+        let late = Step::json(200, &serde_json::json!({})).delay(Duration::from_secs(30));
+        silent.stub("POST", "/oauth/token", late).await;
+        let endpoint = Url::parse(&silent.url("/oauth/token")).unwrap();
+
+        let both =
+            async { tokio::join!(manager.refresh_at(&endpoint), manager.refresh_at(&endpoint)) };
+        let (one, two) = tokio::time::timeout(Duration::from_secs(10), both)
+            .await
+            .expect("neither waits for the endpoint");
+
+        assert!(one.is_err());
+        assert!(two.is_err());
     }
 
     #[tokio::test]

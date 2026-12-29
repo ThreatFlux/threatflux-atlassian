@@ -9,7 +9,7 @@ use threatflux_atlassian_sdk::agile::{
     EpicQuery, OffsetQuery, RankPosition, SprintQuery, UpdateEpic, UpdateSprint, VersionQuery,
 };
 use threatflux_atlassian_sdk::AtlassianError;
-use threatflux_atlassian_testkit::jira_mock::JiraMock;
+use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
 
 fn sprint() -> Value {
     json!({
@@ -411,7 +411,7 @@ async fn issues_move_between_sprints_epics_and_the_backlog() {
                 .await
         })
         .await;
-    Call::new("PUT", "/rest/agile/1.0/issue/rank")
+    let ranked = Call::new("PUT", "/rest/agile/1.0/issue/rank")
         .body(json!({"issues": ["PR-1", "10001"], "rankAfterIssue": "PR-4"}))
         .check(|client| async move {
             let position = RankPosition::After("PR-4".to_string());
@@ -421,6 +421,30 @@ async fn issues_move_between_sprints_epics_and_the_backlog() {
                 .await
         })
         .await;
+    assert_eq!(ranked.refused().count(), 0);
+}
+
+#[tokio::test]
+async fn a_partly_refused_rank_names_the_issues() {
+    let mock = JiraMock::start().await;
+    let reply = json!({"entries": [
+        {"issueId": 10000, "issueKey": "PR-1", "status": 200},
+        {"issueId": 10001, "issueKey": "PR-2", "status": 403,
+         "errors": ["JIRA Agile cannot execute the rank operation at this time."]}
+    ]});
+    mock.stub("PUT", "/rest/agile/1.0/issue/rank", Step::json(207, &reply))
+        .await;
+    let position = RankPosition::After("PR-4".to_string());
+    let outcome = common::client_for(&mock)
+        .agile()
+        .rank_issues(&["PR-1", "PR-2"], &position)
+        .await
+        .expect("a readable outcome");
+
+    let refused: Vec<_> = outcome.refused().collect();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].issue_key.as_deref(), Some("PR-2"));
+    assert_eq!(refused[0].errors.len(), 1);
 }
 
 #[tokio::test]

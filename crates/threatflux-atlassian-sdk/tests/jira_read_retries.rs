@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use serde_json::json;
+use threatflux_atlassian_sdk::confluence::{BodyInput, ConversionOptions};
 use threatflux_atlassian_sdk::search::{SearchIssue, SearchRequest};
 use threatflux_atlassian_sdk::v3::IssuePropertyKey;
 use threatflux_atlassian_sdk::{
@@ -12,7 +13,12 @@ use threatflux_atlassian_sdk::{
 use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
 
 fn client(mock: &JiraMock, retries: u32) -> AtlassianClient {
+    client_with_timeout(mock, retries, Duration::from_secs(30))
+}
+
+fn client_with_timeout(mock: &JiraMock, retries: u32, timeout: Duration) -> AtlassianClient {
     let config = AtlassianConfig::builder()
+        .timeout(timeout)
         .base_url(mock.uri())
         .username("test@example.com")
         .api_token("inert-test-token")
@@ -170,4 +176,40 @@ async fn a_property_write_is_never_replayed_by_the_read_policy() {
         }
     ));
     assert_eq!(mock.journal().await.len(), 1);
+}
+
+/// Confluence can have accepted a conversion whose reply never arrived, and a second
+/// submission would start a second task.
+#[tokio::test]
+async fn a_conversion_is_submitted_once_and_its_result_is_read_with_retries() {
+    const CONVERSION: &str = "/wiki/rest/api/contentbody/convert/async";
+    let mock = JiraMock::start().await;
+    let late = Step::json(200, &json!({"asyncId": "a-1"})).delay(Duration::from_secs(2));
+    mock.stub("POST", &format!("{CONVERSION}/view"), late).await;
+    mock.script(
+        "GET",
+        &format!("{CONVERSION}/a-1"),
+        vec![
+            Step::status(503),
+            Step::json(200, &json!({"value": "<p>Hi</p>", "status": "COMPLETED"})),
+        ],
+    )
+    .await;
+
+    let hasty = client_with_timeout(&mock, 2, Duration::from_millis(300));
+    let submitted = hasty
+        .confluence()
+        .start_conversion(
+            &BodyInput::storage("<p>Hi</p>"),
+            "view",
+            &ConversionOptions::new().with_allow_cache(false),
+        )
+        .await;
+    assert!(submitted.is_err(), "the reply came too late");
+    assert_eq!(mock.journal().await.len(), 1);
+
+    let patient = client(&mock, 2);
+    let result = patient.confluence().get_conversion("a-1").await.unwrap();
+    assert_eq!(result.status.as_deref(), Some("COMPLETED"));
+    assert_eq!(mock.journal().await.len(), 3);
 }

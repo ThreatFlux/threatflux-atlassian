@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-use crate::rest::next_offset;
+use crate::rest::{next_offset, starts_too_early, Page};
 
 /// A project, as both a search result and an issue's `project` field.
 ///
@@ -74,6 +74,12 @@ pub struct ProjectSearchPage {
     /// The page size the server applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_results: Option<u64>,
+}
+
+impl Page for ProjectSearchPage {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        starts_too_early(self.start_at, self.values.len(), sent("startAt"))
+    }
 }
 
 impl ProjectSearchPage {

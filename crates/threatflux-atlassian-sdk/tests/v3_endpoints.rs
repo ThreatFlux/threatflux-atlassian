@@ -7,14 +7,15 @@ use common::{client_for, Call};
 use serde_json::{json, Value};
 use threatflux_atlassian_sdk::adf::{AdfDocument, RichText};
 use threatflux_atlassian_sdk::agile::BoardIssueQuery;
+use threatflux_atlassian_sdk::search::ProjectSearchQuery;
 use threatflux_atlassian_sdk::v3::{
     BulkTransitionQuery, CreateComponent, CreateProject, CreateVersion, DeleteVersion, EditOptions,
     FetchChangelogs, FetchIssues, LinkIssues, Notification, Recipients, RemoteLinkRequest,
     RemoteObject, SaveFilter, TransitionRequest, UpdateComponent, UpdateProject, UpdateVersion,
     UserQuery, V3AddCommentRequest, V3ComponentQuery, V3CreateIssueFields, V3FieldQuery,
-    V3FilterQuery, V3IssueRef, V3LinkType, V3NamedRef, V3ProjectQuery, V3ProjectRef,
-    V3UpdateIssueRequest, V3User, V3VersionQuery, V3Visibility, WebhookDetails, WorklogOptions,
-    WorklogQuery, WorklogRequest,
+    V3FilterQuery, V3GetCommentsOptions, V3IssueRef, V3LinkType, V3NamedRef, V3ProjectQuery,
+    V3ProjectRef, V3UpdateIssueRequest, V3User, V3VersionQuery, V3Visibility, WebhookDetails,
+    WorklogOptions, WorklogQuery, WorklogRequest,
 };
 use threatflux_atlassian_sdk::{ApiRequest, AtlassianError};
 use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
@@ -1321,6 +1322,20 @@ async fn lists_that_do_not_advance_are_errors() {
             &["ED-1"],
             &BulkTransitionQuery::new().with_starting_after("c1")
         )
+    );
+    stuck!(
+        "GET",
+        "/rest/api/3/issue/ED-1/comment",
+        json!({"comments": [{"id": "1", "body": "Hi"}], "startAt": 0, "total": 2}),
+        |client| client
+            .v3()
+            .get_comments("ED-1", &V3GetCommentsOptions::new().with_start_at(1))
+    );
+    stuck!(
+        "GET",
+        "/rest/api/3/project/search",
+        json!({"values": [{"id": "1", "key": "ED"}], "startAt": 0, "total": 2}),
+        |client| client.search_projects(&ProjectSearchQuery::matching("ED").with_start_at(1))
     );
     // This one carries its token in the body.
     stuck!(

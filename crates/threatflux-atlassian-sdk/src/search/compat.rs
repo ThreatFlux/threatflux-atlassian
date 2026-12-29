@@ -268,9 +268,10 @@ impl AtlassianClient {
 
     /// Reads every page of Cloud's project search.
     ///
-    /// Each page has to start where it was asked to and carry nothing already seen.
-    /// A server that ignored the offset would otherwise be asked for its first page
-    /// forever, or have it counted twice.
+    /// Each page has to start where it was asked to and carry something new. A server
+    /// that ignored the offset would otherwise be asked for its first page forever, or
+    /// have it counted twice. A project that was created meanwhile pushes another one
+    /// onto the next page, so a page may repeat some of what came before.
     async fn walk_projects(&self) -> Result<Vec<Project>> {
         let mut projects: Vec<Project> = Vec::new();
         let mut seen = HashSet::new();
@@ -285,20 +286,22 @@ impl AtlassianClient {
                 TransportRequest::new(Method::GET, V2_PROJECT_SEARCH_SEGMENTS, Idempotency::Safe);
             let page: V2ProjectPage = self.transport().fetch(request.pairs(&query)).await?;
 
+            let next = next_offset(Some(start_at), page.values.len(), page.total, page.is_last);
             let moved = page.start_at.is_some_and(|served| served != start_at);
-            let repeated = page
-                .values
-                .iter()
-                .any(|project| !seen.insert(project.id.clone()));
-            if moved || repeated {
+            let was_empty = page.values.is_empty();
+            let known = projects.len();
+            projects.extend(
+                page.values
+                    .into_iter()
+                    .filter(|project| seen.insert(project.id.clone())),
+            );
+            if moved || (!was_empty && projects.len() == known) {
                 return Err(AtlassianError::jira_api(
                     "Jira project search did not advance to the page it was asked for",
                     None,
                 ));
             }
 
-            let next = next_offset(Some(start_at), page.values.len(), page.total, page.is_last);
-            projects.extend(page.values);
             match next {
                 Some(next) => start_at = next,
                 None => return Ok(projects),
@@ -593,6 +596,31 @@ mod tests {
             .search_issues("project = KAN", 0, 0)
             .await
             .expect_err("a guessed total would read as an answer");
+    }
+
+    #[tokio::test]
+    async fn a_project_that_moves_to_the_next_page_is_listed_once() {
+        let project = |id: u32| json!({"id": id.to_string(), "key": format!("P{id}"), "name": "P"});
+        let page = |start: u32, ids: [u32; 2], last: bool| {
+            let values = ids.map(project);
+            Step::json(
+                200,
+                &json!({"startAt": start, "isLast": last, "values": values}),
+            )
+        };
+        let mock = JiraMock::start().await;
+        // A new project took a place on the first page after it was read.
+        mock.script(
+            "GET",
+            PROJECTS,
+            vec![page(0, [1, 2], false), page(2, [2, 3], true)],
+        )
+        .await;
+
+        let projects = client_for(&mock).get_projects().await.expect("the list");
+
+        let ids: Vec<_> = projects.iter().map(|project| project.id.as_str()).collect();
+        assert_eq!(ids, ["1", "2", "3"]);
     }
 
     #[tokio::test]

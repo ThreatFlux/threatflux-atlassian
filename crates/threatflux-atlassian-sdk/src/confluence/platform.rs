@@ -574,6 +574,9 @@ impl Confluence<'_> {
     /// `view`, `export_view`, `styled_view` and `editor`, and `editor` to `storage`. It
     /// keeps the result for five minutes.
     ///
+    /// This is never sent again by itself, even with retries enabled, because each
+    /// submission can start a task of its own.
+    ///
     /// # Errors
     ///
     /// Whatever the transport returns.
@@ -588,8 +591,8 @@ impl Confluence<'_> {
         let segments = ["wiki", "rest", "api", "contentbody", "convert", "async", to];
         let started: ConversionStarted = self
             .transport
-            .fetch(
-                TransportRequest::new(Method::POST, &segments, Idempotency::ReadOnly)
+            .store(
+                TransportRequest::new(Method::POST, &segments, Idempotency::UnsafeWrite)
                     .pairs(&query)
                     .json(&body),
             )

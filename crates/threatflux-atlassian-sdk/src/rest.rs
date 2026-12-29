@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
+use reqwest::Response;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -69,19 +70,12 @@ impl Transport {
     /// Sends a write and parses what it answered with.
     ///
     /// Atlassian has made the change by the time the body is read, so a body that
-    /// cannot be parsed is logged as what it is: a change with no result to show.
+    /// cannot be parsed is reported as what it is: a change with no result to show.
     pub(crate) async fn store<T: DeserializeOwned>(
         &self,
         request: TransportRequest<'_>,
     ) -> Result<T> {
-        let response = self.send(request).await?;
-        let status = response.status();
-        response.json().await.map_err(|cause| {
-            // Converted first, because the cause names the address with its query.
-            let error = AtlassianError::from(cause);
-            error!("Atlassian accepted a write with HTTP {status} but its reply could not be read, so do not send it again blindly: {error}");
-            error
-        })
+        read_accepted(self.send(request).await?).await
     }
 
     /// Sends a request whose reply carries nothing worth returning.
@@ -96,6 +90,29 @@ impl Transport {
         headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
         let response = self.send(request.headers(headers)).await?;
         Ok(response.bytes().await?.to_vec())
+    }
+}
+
+/// Reads the reply to a write that Atlassian has made.
+pub async fn read_accepted<T: DeserializeOwned>(response: Response) -> Result<T> {
+    let status = response.status().as_u16();
+    let reply = response.json().await;
+    reply.map_err(|cause| accepted_but_unread(status, cause))
+}
+
+/// The error for a write that Atlassian made and whose reply is lost.
+///
+/// It says so itself, because a caller that took it for a failed write would make the
+/// change twice.
+pub fn accepted_but_unread(status: u16, cause: reqwest::Error) -> AtlassianError {
+    // Converted first, because the cause names the address with its query.
+    let cause = AtlassianError::from(cause);
+    let message = format!("Atlassian accepted a write with HTTP {status} but its reply could not be read, so do not send it again blindly: {cause}");
+    error!("{message}");
+    AtlassianError::Http {
+        message,
+        status_code: Some(status),
+        diagnostics: None,
     }
 }
 

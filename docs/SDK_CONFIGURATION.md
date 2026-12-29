@@ -209,7 +209,7 @@ compared against the URL host, which excludes the port; the only `:` an entry ma
 
 ## Retries and Rate Limits
 
-Jira REST GET requests and the two read-only enhanced JQL POSTs retry connection failures, request timeouts, and
+GET requests and the POSTs that only read, such as search, counts and bulk reads, retry connection failures, request timeouts, and
 HTTP 429, 502, 503, and 504. `JIRA_MAX_RETRIES` limits additional attempts after the first request and `JIRA_TIMEOUT`
 applies to each attempt. Backoff starts at `retry_delay`, doubles with jitter, and honors `Retry-After` in either
 seconds or HTTP-date format. Each delay is capped at 60 seconds. If the server asks for a longer wait, the SDK

@@ -457,6 +457,54 @@ pub struct IssueEstimation {
     pub other: BTreeMap<String, Value>,
 }
 
+/// What came of ranking issues.
+#[must_use = "Jira can refuse to rank some of the issues"]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct RankOutcome {
+    /// What came of each issue. Empty if all of them were ranked, because Jira then
+    /// answers with nothing.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub entries: Vec<RankedIssue>,
+}
+
+impl RankOutcome {
+    /// The issues that Jira did not rank.
+    pub fn refused(&self) -> impl Iterator<Item = &RankedIssue> {
+        self.entries.iter().filter(|entry| {
+            !entry
+                .status
+                .is_some_and(|status| (200..300).contains(&status))
+        })
+    }
+}
+
+/// What came of ranking one issue.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RankedIssue {
+    /// Id of the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_id: Option<u64>,
+    /// Key of the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_key: Option<String>,
+    /// The HTTP status for this issue alone, 200 if it was ranked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// Why it was not ranked.
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub errors: Vec<String>,
+    /// Members this crate does not model, kept as Atlassian sent them.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, Value>,
+}
+
 /// Which boards to list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
