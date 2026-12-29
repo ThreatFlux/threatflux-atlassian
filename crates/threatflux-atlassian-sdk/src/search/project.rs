@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::rest::next_offset;
+
 /// A project, as both a search result and an issue's `project` field.
 ///
 /// The same shape serves both because Jira sends the same object in both
@@ -80,15 +82,7 @@ impl ProjectSearchPage {
     /// Computed from what this page carried rather than from the page size asked
     /// for, because Jira may serve fewer. An empty page ends the walk.
     pub fn next_start_at(&self) -> Option<u64> {
-        if self.is_last == Some(true) || self.values.is_empty() {
-            return None;
-        }
-        let served = u64::try_from(self.values.len()).unwrap_or(u64::MAX);
-        let next = self.start_at?.saturating_add(served);
-        match self.total {
-            Some(total) if next >= total => None,
-            _ => Some(next),
-        }
+        next_offset(self.start_at, self.values.len(), self.total, self.is_last)
     }
 
     /// The project on this page whose key is `key`, if one is.

@@ -14,7 +14,7 @@
 //!
 //! [`AtlassianConfig::is_data_center`]: crate::config::AtlassianConfig
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use reqwest::Method;
 use serde::Deserialize;
@@ -25,6 +25,7 @@ use super::{is_unbounded_jql, SearchRequestError, DEFAULT_MAX_PAGES, MAX_RESULTS
 use crate::client::{preview, AtlassianClient, Idempotency, TransportRequest};
 use crate::error::{AtlassianError, Result};
 use crate::jql::JqlBuilder;
+use crate::rest::next_offset;
 use crate::types::{IssueSearchResult, JiraIssue, Project};
 
 /// `POST /rest/api/2/search/jql`, as path segments.
@@ -42,6 +43,12 @@ const NAVIGABLE_FIELDS: &str = "*navigable";
 /// Largest page `GET /rest/api/2/project/search` serves.
 const PROJECT_PAGE_SIZE: usize = 100;
 
+/// How many project pages are read before the list is given up on.
+///
+/// 20,000 projects at the full page size, which is more than a site is likely to
+/// have and few enough requests to stop in time.
+const MAX_PROJECT_PAGES: usize = 200;
+
 /// One page of `POST /rest/api/2/search/jql`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +63,8 @@ struct V2SearchPage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct V2ProjectPage {
+    #[serde(default)]
+    start_at: Option<u64>,
     #[serde(default)]
     values: Vec<Project>,
     #[serde(default)]
@@ -229,59 +238,70 @@ impl AtlassianClient {
     pub async fn get_projects(&self) -> Result<Vec<Project>> {
         info!("Getting accessible projects");
 
-        if self.transport().config().is_data_center() {
-            let response = self
-                .transport()
-                .send(TransportRequest::new(
-                    Method::GET,
-                    &["rest", "api", "2", "project"],
-                    Idempotency::Safe,
-                ))
-                .await?;
-            return Ok(response.json().await?);
-        }
-
-        let mut projects: Vec<Project> = Vec::new();
-        loop {
-            let params = HashMap::from([
-                ("startAt".to_string(), projects.len().to_string()),
-                ("maxResults".to_string(), PROJECT_PAGE_SIZE.to_string()),
-            ]);
-            let page: V2ProjectPage = self
-                .transport()
-                .send(
-                    TransportRequest::new(
-                        Method::GET,
-                        V2_PROJECT_SEARCH_SEGMENTS,
-                        Idempotency::Safe,
-                    )
-                    .query(&params),
-                )
-                .await?
-                .json()
-                .await?;
-
-            let served = page.values.len();
-            // A server that ignores the offset serves its first page forever.
-            if let (Some(first), Some(known)) = (page.values.first(), projects.first()) {
-                if first.id == known.id {
-                    return Err(AtlassianError::jira_api(
-                        "Jira served the first page of projects again",
-                        None,
-                    ));
-                }
-            }
-            projects.extend(page.values);
-            let reached_total = page
-                .total
-                .is_some_and(|total| u64::try_from(projects.len()).unwrap_or(u64::MAX) >= total);
-            if served == 0 || page.is_last == Some(true) || reached_total {
-                break;
-            }
-        }
+        let projects = if self.transport().config().is_data_center() {
+            self.list_projects_at_once().await?
+        } else {
+            self.walk_projects().await?
+        };
 
         info!("Retrieved {} projects", projects.len());
         Ok(projects)
+    }
+
+    /// Asks a Data Center deployment for its projects, which come in one reply.
+    async fn list_projects_at_once(&self) -> Result<Vec<Project>> {
+        self.transport()
+            .fetch(TransportRequest::new(
+                Method::GET,
+                &["rest", "api", "2", "project"],
+                Idempotency::Safe,
+            ))
+            .await
+    }
+
+    /// Reads every page of Cloud's project search.
+    ///
+    /// Each page has to start where it was asked to and carry nothing already seen.
+    /// A server that ignored the offset would otherwise be asked for its first page
+    /// forever, or have it counted twice.
+    async fn walk_projects(&self) -> Result<Vec<Project>> {
+        let mut projects: Vec<Project> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut start_at = 0;
+
+        for _ in 0..MAX_PROJECT_PAGES {
+            let query = [
+                ("startAt", start_at.to_string()),
+                ("maxResults", PROJECT_PAGE_SIZE.to_string()),
+            ];
+            let request =
+                TransportRequest::new(Method::GET, V2_PROJECT_SEARCH_SEGMENTS, Idempotency::Safe);
+            let page: V2ProjectPage = self.transport().fetch(request.pairs(&query)).await?;
+
+            let moved = page.start_at.is_some_and(|served| served != start_at);
+            let repeated = page
+                .values
+                .iter()
+                .any(|project| !seen.insert(project.id.clone()));
+            if moved || repeated {
+                return Err(AtlassianError::jira_api(
+                    "Jira project search did not advance to the page it was asked for",
+                    None,
+                ));
+            }
+
+            let next = next_offset(Some(start_at), page.values.len(), page.total, page.is_last);
+            projects.extend(page.values);
+            match next {
+                Some(next) => start_at = next,
+                None => return Ok(projects),
+            }
+        }
+
+        Err(AtlassianError::jira_api(
+            format!("the project list needs more than {MAX_PROJECT_PAGES} pages; narrow it with search_projects"),
+            None,
+        ))
     }
 
     /// Collects up to `max_results` issues after the first `start_at`.
@@ -393,6 +413,8 @@ mod tests {
     use crate::config::{AtlassianConfig, HostPolicy};
     use crate::error::AtlassianError;
     use crate::AtlassianClient;
+
+    use super::MAX_PROJECT_PAGES;
 
     const SEARCH: &str = "/rest/api/2/search/jql";
     const COUNT: &str = "/rest/api/3/search/approximate-count";
@@ -518,15 +540,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_server_that_ignores_the_project_offset_is_an_error_and_not_a_loop() {
+    async fn a_repeated_project_page_is_an_error_and_not_a_loop_or_a_duplicate() {
+        let first = json!([{"id": "1", "key": "KAN", "name": "Kanban"}]);
+        for body in [
+            json!({"isLast": false, "values": first}),
+            json!({"isLast": false, "total": 2, "values": first}),
+            json!({"startAt": 0, "isLast": false, "values": first}),
+        ] {
+            let mock = JiraMock::start().await;
+            mock.stub("GET", PROJECTS, Step::json(200, &body)).await;
+
+            let error = client_for(&mock).get_projects().await.expect_err("no end");
+
+            assert!(error.to_string().contains("did not advance"), "{error}");
+            mock.assert_call_count("GET", PROJECTS, 2).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_endless_project_list_runs_into_the_page_budget() {
         let mock = JiraMock::start().await;
-        let body = json!({"values": [{"id": "1", "key": "KAN", "name": "Kanban"}]});
-        mock.stub("GET", PROJECTS, Step::json(200, &body)).await;
+        let pages = (0..=MAX_PROJECT_PAGES)
+            .map(|page| {
+                let project = json!({"id": page.to_string(), "key": "KAN", "name": "Kanban"});
+                Step::json(200, &json!({"isLast": false, "values": [project]}))
+            })
+            .collect();
+        mock.script("GET", PROJECTS, pages).await;
 
-        let error = client_for(&mock).get_projects().await.expect_err("no end");
+        let error = client_for(&mock)
+            .get_projects()
+            .await
+            .expect_err("over budget");
 
-        assert!(error.to_string().contains("again"), "{error}");
-        mock.assert_call_count("GET", PROJECTS, 2).await;
+        assert!(error.to_string().contains("more than"), "{error}");
+        mock.assert_call_count("GET", PROJECTS, MAX_PROJECT_PAGES)
+            .await;
+    }
+
+    /// The two calls a Data Center deployment is sent, which a loopback mock cannot
+    /// reach through the public methods because it is not an allowlisted host.
+    #[tokio::test]
+    async fn a_data_center_deployment_is_asked_through_its_own_routes() {
+        let mock = JiraMock::start().await;
+        mock.stub(
+            "GET",
+            "/rest/api/2/search",
+            Step::json(
+                200,
+                &json!({"startAt": 5, "maxResults": 10, "total": 5, "issues": []}),
+            ),
+        )
+        .await;
+        let project = json!([{"id": "1", "key": "KAN", "name": "Kanban"}]);
+        mock.stub("GET", "/rest/api/2/project", Step::json(200, &project))
+            .await;
+        let client = client_for(&mock);
+
+        let found = client
+            .search_issues_by_offset("project = KAN", 5, 10)
+            .await
+            .expect("the search succeeds");
+        let projects = client.list_projects_at_once().await.expect("the list");
+
+        assert_eq!((found.start_at, found.total), (5, 5));
+        assert_eq!(projects[0].key, "KAN");
+        let query = mock.journal().await[0].query.clone().expect("a query");
+        for parameter in ["jql=project+%3D+KAN", "startAt=5", "maxResults=10"] {
+            assert!(query.contains(parameter), "{query}");
+        }
     }
 
     #[tokio::test]

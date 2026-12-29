@@ -35,6 +35,7 @@
 //! the Jira product to the Confluence one.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
@@ -92,7 +93,7 @@ impl From<ApiMethod> for Method {
 /// One call to an Atlassian REST endpoint.
 ///
 /// See the [module documentation](self) for what a path segment is.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ApiRequest {
     method: ApiMethod,
     segments: Vec<String>,
@@ -100,6 +101,25 @@ pub struct ApiRequest {
     headers: Vec<(String, String)>,
     body: Option<Value>,
     read_only: bool,
+}
+
+/// Names the parts and leaves out what they hold, path segments included: an id in
+/// a path can be an email address.
+impl fmt::Debug for ApiRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn names(pairs: &[(String, String)]) -> Vec<&str> {
+            pairs.iter().map(|(name, _)| name.as_str()).collect()
+        }
+        formatter
+            .debug_struct("ApiRequest")
+            .field("method", &self.method)
+            .field("path_segments", &self.segments.len())
+            .field("query_names", &names(&self.query))
+            .field("header_names", &names(&self.headers))
+            .field("has_body", &self.body.is_some())
+            .field("read_only", &self.read_only)
+            .finish()
+    }
 }
 
 impl ApiRequest {
@@ -202,11 +222,24 @@ impl ApiRequest {
 ///
 /// A failing status never reaches this type: it is an [`AtlassianError`], as from
 /// any other method.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApiResponse {
     status: u16,
     headers: BTreeMap<String, String>,
     body: Vec<u8>,
+}
+
+/// Names the parts and leaves their values out: a cookie or a payload in a log is
+/// what a caller who formats a response does not expect.
+impl fmt::Debug for ApiResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ApiResponse")
+            .field("status", &self.status)
+            .field("header_names", &self.headers.keys())
+            .field("body_bytes", &self.body.len())
+            .finish()
+    }
 }
 
 impl ApiResponse {
@@ -413,5 +446,30 @@ mod tests {
         assert_eq!(response.status(), 204);
         assert_eq!(response.bytes(), b"");
         assert!(response.json::<Value>().is_err());
+    }
+
+    #[tokio::test]
+    async fn debug_output_holds_no_value_of_either_side() {
+        let mock = JiraMock::start().await;
+        let reply = Step::json(200, &json!({"secret": "sentinel-reply"}))
+            .header("Set-Cookie", "session=sentinel-cookie");
+        mock.stub("POST", "/rest/sentinel-path", reply).await;
+        let request = ApiRequest::post(["rest", "sentinel-path"])
+            .with_query("token", "sentinel-query")
+            .with_header("X-Custom", "sentinel-header")
+            .with_json(&json!({"secret": "sentinel-body"}))
+            .expect("serializes");
+
+        let response = client_for(&mock).request(&request).await.expect("a reply");
+
+        let rendered = format!("{request:?} {request:#?} {response:?} {response:#?}");
+        assert!(!rendered.contains("sentinel"), "{rendered}");
+        for name in ["token", "X-Custom", "set-cookie", "200"] {
+            assert!(rendered.contains(name), "{name}: {rendered}");
+        }
+        assert_eq!(
+            response.header("Set-Cookie"),
+            Some("session=sentinel-cookie")
+        );
     }
 }

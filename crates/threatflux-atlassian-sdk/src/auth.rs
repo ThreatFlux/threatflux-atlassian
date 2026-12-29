@@ -428,6 +428,18 @@ impl AuthManager {
         &self,
         auth_response: AuthorizationResponse,
     ) -> Result<AccessToken> {
+        Self::check_token_endpoint(&self.config.token_endpoint)?;
+        self.exchange_at(&self.config.token_endpoint, auth_response)
+            .await
+    }
+
+    /// [`exchange_code_for_token`](Self::exchange_code_for_token), once the endpoint
+    /// has been checked.
+    async fn exchange_at(
+        &self,
+        endpoint: &Url,
+        auth_response: AuthorizationResponse,
+    ) -> Result<AccessToken> {
         info!("Exchanging authorization code for access token");
 
         // Validate state parameter
@@ -457,9 +469,8 @@ impl AuthManager {
             code_verifier: Some(code_verifier.expose_secret()),
             refresh_token: None,
         };
-        Self::check_token_endpoint(&self.config.token_endpoint)?;
         let access_token = self
-            .request_token(&self.config.token_endpoint, &request, "Token exchange")
+            .request_token(endpoint, &request, "Token exchange")
             .await?
             .into_access_token(OAuthTimestamp::now(), None)?;
 
@@ -560,6 +571,12 @@ impl AuthManager {
     /// Atlassian rotates refresh tokens: the returned token carries a new one and
     /// the old one stops working. Persist the result of every call.
     pub async fn refresh_token(&self) -> Result<AccessToken> {
+        Self::check_token_endpoint(&self.config.token_endpoint)?;
+        self.refresh_at(&self.config.token_endpoint).await
+    }
+
+    /// [`refresh_token`](Self::refresh_token), once the endpoint has been checked.
+    async fn refresh_at(&self, endpoint: &Url) -> Result<AccessToken> {
         info!("Refreshing access token");
 
         let current_token = self
@@ -580,9 +597,8 @@ impl AuthManager {
             code_verifier: None,
             refresh_token: Some(refresh_token.expose_secret()),
         };
-        Self::check_token_endpoint(&self.config.token_endpoint)?;
         let response = self
-            .request_token(&self.config.token_endpoint, &request, "Token refresh")
+            .request_token(endpoint, &request, "Token refresh")
             .await?;
         let access_token =
             response.into_access_token(OAuthTimestamp::now(), Some(refresh_token))?;
@@ -772,6 +788,64 @@ mod tests {
                 "refresh_token": "rt-1"
             }))
         );
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_goes_from_the_callback_to_a_refreshed_token() {
+        use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+        let mock = JiraMock::start().await;
+        // The replies as documented: the second one rotates the refresh token.
+        let reply = |access: &str, refresh: &str| {
+            Step::json(
+                200,
+                &serde_json::json!({"access_token": access, "expires_in": 3600,
+                                    "scope": "read:jira-work", "refresh_token": refresh}),
+            )
+        };
+        mock.script(
+            "POST",
+            "/oauth/token",
+            vec![reply("at-1", "rt-1"), reply("at-2", "rt-2")],
+        )
+        .await;
+        let endpoint = Url::parse(&mock.url("/oauth/token")).unwrap();
+        let mut manager = manager();
+        assert!(manager.refresh_at(&endpoint).await.is_err(), "no token yet");
+        manager.generate_authorization_url().unwrap();
+        let callback = |state: Option<String>| AuthorizationResponse {
+            code: SecretString::from("the-code"),
+            state,
+        };
+
+        let forged = manager
+            .exchange_at(&endpoint, callback(Some("forged".to_string())))
+            .await;
+        assert!(forged.unwrap_err().to_string().contains("CSRF"));
+        assert!(mock.journal().await.is_empty());
+
+        let first = manager
+            .exchange_at(&endpoint, callback(manager.config.state.clone()))
+            .await
+            .unwrap();
+        assert_eq!(first.access_token.expose_secret(), "at-1");
+        assert!(manager.is_token_valid().await);
+        let second = manager.refresh_at(&endpoint).await.unwrap();
+        assert_eq!(second.refresh_token.unwrap().expose_secret(), "rt-2");
+        let held = manager.get_access_token().await.unwrap();
+        assert_eq!(held.access_token.expose_secret(), "at-2");
+
+        let sent: Vec<_> = mock
+            .journal()
+            .await
+            .iter()
+            .map(|request| request.body_json().unwrap())
+            .collect();
+        assert_eq!(sent[0]["grant_type"], "authorization_code");
+        assert_eq!(sent[0]["code"], "the-code");
+        assert_eq!(sent[0]["redirect_uri"], "https://app.example.com/callback");
+        assert_eq!(sent[1]["grant_type"], "refresh_token");
+        assert_eq!(sent[1]["refresh_token"], "rt-1");
     }
 
     #[tokio::test]
