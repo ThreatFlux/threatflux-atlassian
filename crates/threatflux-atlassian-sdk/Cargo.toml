@@ -3,13 +3,13 @@ name = "threatflux-atlassian-sdk"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Async Rust SDK for focused Jira Cloud REST API automation"
+description = "Async Rust SDK for Jira, Jira Software, Service Management and Confluence Cloud"
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/threatflux-atlassian-sdk"
 readme = "README.md"
-keywords = ["atlassian", "jira", "sdk", "rest", "automation"]
+keywords = ["atlassian", "jira", "confluence", "sdk", "automation"]
 categories = ["api-bindings", "web-programming"]
 
 # The order of this table is a contract: `scripts/check_docs.py` compares it

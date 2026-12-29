@@ -1,13 +1,18 @@
 //! # `threatflux-atlassian-sdk`
 //!
-//! An async Rust client for focused Jira Cloud REST API v2 automation. The supported
-//! path is [`AtlassianClient`], which authenticates with an Atlassian account email
-//! and API token. It covers common issue, search, comment, assignment, link,
-//! attachment, changelog, transition, project, user, and field operations.
+//! An async Rust client for Jira, Jira Software, Jira Service Management and
+//! Confluence Cloud. Everything starts at [`AtlassianClient`]:
+//!
+//! - its own methods cover everyday Jira work through REST API v2;
+//! - [`v3`](AtlassianClient::v3) covers the rest of Jira, with [rich text](adf);
+//! - [`agile`](AtlassianClient::agile) covers boards, sprints, epics and backlogs;
+//! - [`confluence`](AtlassianClient::confluence) covers spaces, pages and search;
+//! - [`service_management`](AtlassianClient::service_management) covers service desks
+//!   and customer requests;
+//! - [`request`](AtlassianClient::request) sends anything else.
 //!
 //! This independent project is not affiliated with, endorsed by, or sponsored by
-//! Atlassian. It is not a complete SDK for Jira, Confluence, Compass, Jira Software,
-//! or Jira Service Management.
+//! Atlassian.
 //!
 //! ## Quickstart
 //!
@@ -25,8 +30,9 @@
 //! }
 //! ```
 //!
-//! The direct client sends Basic authentication to `/rest/api/2` routes below the
-//! configured Jira URL. Use an API token, not an account password. See Atlassian's
+//! The client sends Basic authentication, with an account email and an API token,
+//! to the configured URL. Use an API token, not an account password. A bearer token
+//! works as well, and [`AuthManager`] obtains one through OAuth 2.0. See Atlassian's
 //! [Basic authentication guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/)
 //! before designing a distributable integration.
 //!

@@ -1,8 +1,7 @@
 # SDK Configuration Reference
 
-This reference describes the behavior implemented by `threatflux-atlassian-sdk`. It is intentionally narrower than
-Atlassian's full platform: the supported path is direct Jira Cloud REST API v2 access with an account email and API
-token.
+This reference describes how `threatflux-atlassian-sdk` is configured. The same settings apply to every product the
+client reaches: Jira, Jira Software, Jira Service Management and Confluence.
 
 This independent project is not affiliated with, endorsed by, or sponsored by Atlassian.
 
@@ -156,8 +155,7 @@ manager, restrict process-environment access, and separate ciphertext from decry
 
 ## Authentication Scope
 
-The direct client builds `Authorization: Basic base64(email:api_token)` and sends it to Jira REST API v2 paths joined to
-`JIRA_URL`. Use an Atlassian API token, not an account password. The account's Jira permissions determine what each call
+By default the client builds `Authorization: Basic base64(email:api_token)` and sends it to paths joined to `JIRA_URL`. Use an Atlassian API token, not an account password. The account's Jira permissions determine what each call
 can read or change.
 
 Atlassian documents Basic auth for personal scripts, bots, and ad-hoc calls. Organizations building distributable

@@ -8,7 +8,7 @@
 [![Security](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/security.yml)
 [![Docs contract](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/docs.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/docs.yml)
 
-A Rust workspace for Jira Cloud automation: a reusable REST SDK, an operator CLI, and a config-driven GitHub Action.
+A Rust workspace for Atlassian Cloud automation: a reusable REST SDK for Jira, Confluence and Service Management, an operator CLI, and a config-driven GitHub Action.
 The SDK is the primary library surface; the CLI and Action build on it.
 
 > [!IMPORTANT]
@@ -18,13 +18,23 @@ The SDK is the primary library surface; the CLI and Action build on it.
 
 | Surface | Package | Use it for | Status |
 | --- | --- | --- | --- |
-| Rust SDK | [`threatflux-atlassian-sdk`](crates/threatflux-atlassian-sdk/) | Direct Jira Cloud REST API v2 integrations | Supported path |
+| Rust SDK | [`threatflux-atlassian-sdk`](crates/threatflux-atlassian-sdk/) | Jira, Confluence and Service Management integrations | Supported path |
 | CLI | [`threatflux-atlassian-cli`](crates/threatflux-atlassian-cli/) | Operator-driven Jira workflows | Built on the direct SDK |
 | GitHub Action | [`threatflux-atlassian-action`](crates/threatflux-atlassian-action/) | Event-to-Jira automation from committed rules | Built on the direct SDK |
 
-The direct SDK covers issue retrieval, creation and field updates; comments; assignments; issue links; attachments;
-changelogs; workflow transitions; JQL search; projects; users; and field discovery. It does not claim complete
-coverage of Jira, Confluence, Compass, Jira Software, or Jira Service Management.
+### What the SDK covers
+
+| Product | Reached with | Covers |
+| --- | --- | --- |
+| Jira, REST v2 | `client` | Everyday issue work with plain-text descriptions, JQL search, projects, users, fields |
+| Jira, REST v3 | `client.v3()` | Issues, comments, worklogs, links, attachments, transitions, projects, versions, components, filters, bulk operations and webhooks, with rich text |
+| Jira Software | `client.agile()` | Boards, sprints, epics, backlogs, ranking and estimates |
+| Confluence | `client.confluence()` | Spaces, pages, blog posts, comments, attachments, labels, properties, tasks and CQL search |
+| Jira Service Management | `client.service_management()` | Service desks, request types, requests, approvals, SLAs, queues, customers and organizations |
+| Anything else | `client.request()` | Any endpoint, with the same credentials, host policy, retries and errors |
+
+Assets, organization administration, Bitbucket and Compass have no typed methods. Endpoints that take the same
+credentials are reachable through `client.request()`.
 
 ## Installation
 
@@ -70,9 +80,10 @@ cargo run -p threatflux-atlassian-sdk --example quickstart
 
 `AtlassianClient` sends Basic authentication using the account email and API token to the REST APIs under
 `JIRA_URL`. OAuth access tokens, service account tokens and API tokens with scopes work as well; see the
-[SDK configuration reference](docs/SDK_CONFIGURATION.md#bearer-tokens-and-the-api-gateway). Atlassian recommends this form of authentication for personal scripts, bots, and other ad-hoc calls; review
-their [Basic auth guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/) before
-shipping a distributable integration.
+[SDK configuration reference](docs/SDK_CONFIGURATION.md#bearer-tokens-and-the-api-gateway). Atlassian recommends Basic
+authentication for personal scripts, bots, and other ad-hoc calls; review their
+[Basic auth guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/) before shipping a
+distributable integration, and use OAuth 2.0 through the SDK's `AuthManager` for one.
 
 ## Search and Project Listing
 

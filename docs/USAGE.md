@@ -1,6 +1,6 @@
 # Usage Guide
 
-This guide covers the direct Jira Cloud SDK, the operator CLI, and the config-driven GitHub Action. The project is not
+This guide covers the SDK for Jira, Confluence and Service Management, the operator CLI, and the config-driven GitHub Action. The project is not
 affiliated with, endorsed by, or sponsored by Atlassian.
 
 ## Install the SDK
@@ -55,8 +55,8 @@ so it is settable only in code (`AtlassianConfig::with_cert_path`) or, for the C
 to an arbitrary `https` host. The default is a safe default rather than a containment boundary against a hostile
 environment; pin it wherever the API token is pinned.
 
-The direct client targets Jira Cloud REST API v2, uses Basic auth with the account email and API token, and disables
-system proxy discovery. See the [configuration reference](SDK_CONFIGURATION.md) for exact precedence, encrypted inputs,
+The client uses Basic auth with the account email and API token unless told otherwise, and disables system proxy
+discovery. See the [configuration reference](SDK_CONFIGURATION.md) for exact precedence, encrypted inputs,
 TLS, retry, and logging behavior.
 
 Example:
@@ -72,6 +72,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+### Products
+
+One client reaches every product the account can use:
+
+```rust
+use threatflux_atlassian_sdk::agile::{BoardQuery, SprintQuery};
+use threatflux_atlassian_sdk::{ApiRequest, AtlassianClient};
+
+async fn active_sprints(client: &AtlassianClient) -> threatflux_atlassian_sdk::Result<()> {
+    let boards = BoardQuery::new().with_board_type("scrum");
+    for board in client.agile().list_boards(&boards).await?.values {
+        let active = SprintQuery::new().with_state(["active"]);
+        for sprint in client.agile().list_sprints(board.id, &active).await?.values {
+            println!("{:?} runs {:?}", board.name, sprint.name);
+        }
+    }
+
+    // Anything without a method.
+    let request = ApiRequest::get(["rest", "api", "3", "configuration"]);
+    let settings: serde_json::Value = client.request(&request).await?.json()?;
+    println!("Voting enabled: {}", settings["votingEnabled"]);
+    Ok(())
+}
+```
+
+The compiled [`products_tour.rs`](../crates/threatflux-atlassian-sdk/examples/products_tour.rs) also reads which fields a
+new issue needs.
+
+Lists come one page at a time. A page says where the next one starts, through `next_start_at()`, a token or a cursor.
+See the [coverage table](../crates/threatflux-atlassian-sdk/README.md#coverage) for what each product offers.
 
 ### Search and project listing
 

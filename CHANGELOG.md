@@ -41,6 +41,16 @@ the notes of its GitHub Release.
 
 ### Added
 
+- Confluence Cloud through `AtlassianClient::confluence`: pages, blog posts, whiteboards, databases, folders, embeds and
+  custom content, with their comments, attachments, labels, versions, properties, likes, permissions and
+  classification; spaces and space roles; tasks, users, watches, copying, archiving and CQL search. It uses REST v2, and
+  v1 only where v2 has nothing equal.
+- Jira Service Management through `AtlassianClient::service_management`: customer requests with their comments,
+  attachments, participants, approvals, SLAs, transitions and feedback; service desks, queues, request types, customers,
+  organizations and knowledge base articles.
+- `UploadFile`, a file to send to either of them, from memory or from a path.
+- A list that hands out the cursor it was just asked with, or serves an earlier page than the one asked for, is an error
+  in the typed clients. A loop over it would never end.
 - Typed, validated ADF writes for the nodes and marks named under *Changed*, in descriptions, comments and worklogs.
 - Much more of Jira's v3 API on `AtlassianClient::v3`:
   - issues: delete, create and edit screens, bulk create, bulk read, history, archiving, transitions, assignment and

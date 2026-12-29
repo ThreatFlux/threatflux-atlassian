@@ -7,25 +7,38 @@
 [![CI](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/ci.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/ci.yml)
 [![Security](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/security.yml)
 
-An async Rust client for focused Jira Cloud REST API v2 automation. The crate provides typed issue models,
-environment-driven configuration, and helpers used by the ThreatFlux Atlassian CLI and GitHub Action.
+An async Rust client for Jira, Jira Software, Jira Service Management and Confluence Cloud. The crate provides typed
+models, environment-driven configuration, and helpers used by the ThreatFlux Atlassian CLI and GitHub Action.
 
 > [!IMPORTANT]
 > This independent project is not affiliated with, endorsed by, or sponsored by Atlassian.
 
 ## Features
 
-- Focused Jira issue create, read, and field-update operations
+- Typed calls for four products, listed under [Coverage](#coverage)
 - JQL search by token page, by cursor, or by offset
-- Comments, assignees, issue links, attachments, and changelogs
-- Project lookup and paged project search, users, fields, custom fields, and workflow transitions
-- API-token Basic authentication for Jira Cloud scripts and automation
+- Rich text built from typed nodes and validated before it is sent
+- API tokens, OAuth 2.0 (3LO), service account tokens, and Data Center personal access tokens
+- A raw request for any endpoint without a method
 - rustls transport with certificate verification by default and an optional custom trust root
 - Plain environment inputs, and FluxEncrypt-compatible encrypted ones behind the `encrypted-env` feature
 - Typed `AtlassianError` variants for configuration, transport, API, permission, rate-limit, and validation failures
 
-This is not a complete Atlassian product SDK. It does not provide verified coverage for Jira Software, Jira Service
-Management, Confluence, or Compass.
+### Coverage
+
+| Product | Reached with | Covers |
+| --- | --- | --- |
+| Jira, REST v2 | `client` | Everyday issue work with plain-text descriptions, JQL search, projects, users, fields |
+| Jira, REST v3 | `client.v3()` | Issues, comments, worklogs, links, attachments, transitions, projects, versions, components, filters, bulk operations and webhooks, with rich text |
+| Jira Software | `client.agile()` | Boards, sprints, epics, backlogs, ranking and estimates |
+| Confluence | `client.confluence()` | Spaces, pages, blog posts, comments, attachments, labels, properties, tasks and CQL search |
+| Jira Service Management | `client.service_management()` | Service desks, request types, requests, approvals, SLAs, queues, customers and organizations |
+| Anything else | `client.request()` | Any endpoint, with the same credentials, host policy, retries and errors |
+
+Assets, organization administration, Bitbucket and Compass have no typed methods. Endpoints that take the same
+credentials are reachable through `client.request()`.
+
+The tests run against a local mock, with payloads shaped as Atlassian documents them. They do not call a live site.
 
 ## Installation
 
@@ -67,12 +80,14 @@ This exact source is compiled in CI as [`examples/quickstart.rs`](examples/quick
 cargo run -p threatflux-atlassian-sdk --example quickstart
 ```
 
-The direct client sends `Authorization: Basic base64(email:api_token)` to Jira REST API v2 routes beneath `JIRA_URL`.
+By default the client sends `Authorization: Basic base64(email:api_token)` to the routes beneath `JIRA_URL`.
 Use an API token, never an Atlassian account password. Atlassian positions Basic auth for personal scripts, bots, and
 ad-hoc REST calls; consult [Atlassian's authentication guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/)
 when designing a distributable integration.
 
-## Direct API Coverage
+## REST v2 Methods
+
+The methods on `AtlassianClient` itself. The other products are documented on [docs.rs](https://docs.rs/threatflux-atlassian-sdk).
 
 | Area | Methods |
 | --- | --- |
@@ -232,6 +247,28 @@ workflow-settable inputs.
 - **A base URL carrying credentials, a query string, or a fragment is refused.** See
   [Configuration](#configuration).
 
+## Rich Text
+
+Under v3, descriptions, comments and worklogs are Atlassian Document Format. Plain text is converted, and a document can
+be built from typed nodes: tables, panels, checklists, mentions, statuses, media and more. It is checked against
+Atlassian's nesting rules before a request is sent.
+
+```rust
+use threatflux_atlassian_sdk::adf::{AdfBlock, AdfDocument, AdfInline, AdfMention, AdfTable, AdfTableRow};
+
+let body = AdfDocument::new([
+    AdfBlock::paragraph([
+        AdfMention::new("5b10ac8d82e05b22cc7d4ef5").with_text("@Mia").into(),
+        AdfInline::text(" two packages are still open"),
+    ]),
+    AdfTable::new([
+        AdfTableRow::header_text(["Package", "Fixed in"]),
+        AdfTableRow::text(["openssl", "3.0.16"]),
+    ])
+    .into(),
+]);
+```
+
 ## OAuth 2.0 (3LO)
 
 `AuthManager` runs the authorization-code flow for an app registered in the Atlassian developer console:
@@ -261,6 +298,7 @@ Call the REST methods in this crate instead, or point a general MCP client at At
 | [`quickstart.rs`](examples/quickstart.rs) | Fetch one Jira issue from environment config | No |
 | [`jira_example.rs`](examples/jira_example.rs) | Explore direct reads, including project listing and search, and construct a create request | Reads Jira; does not create the sample issue |
 | [`ticket_management.rs`](examples/ticket_management.rs) | Demonstrate ticket/custom-field workflows and JQL search | Performs reads; review before adapting |
+| [`products_tour.rs`](examples/products_tour.rs) | Read create-screen fields and active sprints, and send a raw request | No |
 | [`oauth_example.rs`](examples/oauth_example.rs) | Sign a user in with OAuth 2.0 and read one issue as them | Creates an OAuth grant for the app |
 
 ## Security
