@@ -8,7 +8,7 @@
 
 CARGO ?= cargo
 RUST_MSRV ?= 1.97.1
-RUST_TOOLCHAIN ?= 1.100.1
+RUST_TOOLCHAIN ?= 1.101.0
 
 # Docker configuration
 # NOTE: DOCKER_IMAGE is an explicit constant, deliberately NOT
