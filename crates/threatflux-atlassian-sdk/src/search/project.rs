@@ -1,12 +1,11 @@
 //! A deliberately thin model of paginated project search.
 //!
-//! `GET /rest/api/3/project/search` replaces the removed non-paginated project
-//! listing. Nothing in this workspace resolves projects as part of its normal
-//! work — a project key arrives from configuration and goes straight into a
-//! query — so this models one page and stops there. There is no cursor and no
-//! iteration helper: the use it exists for is a preflight that asks whether a
-//! configured key names a project that the credentials can see, which is
-//! answered by the first page or not at all.
+//! `GET /rest/api/3/project/search` replaces the deprecated non-paginated project
+//! listing, and [`search_projects`](crate::AtlassianClient::search_projects) sends
+//! it. This models one page. A caller that wants every project calls
+//! [`get_projects`](crate::AtlassianClient::get_projects), which walks the pages;
+//! one that asks whether a configured key names a visible project is answered by
+//! the first page or not at all.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -76,6 +75,22 @@ pub struct ProjectSearchPage {
 }
 
 impl ProjectSearchPage {
+    /// The offset of the next page, or `None` on the last one.
+    ///
+    /// Computed from what this page carried rather than from the page size asked
+    /// for, because Jira may serve fewer. An empty page ends the walk.
+    pub fn next_start_at(&self) -> Option<u64> {
+        if self.is_last == Some(true) || self.values.is_empty() {
+            return None;
+        }
+        let served = u64::try_from(self.values.len()).unwrap_or(u64::MAX);
+        let next = self.start_at.unwrap_or(0).saturating_add(served);
+        match self.total {
+            Some(total) if next >= total => None,
+            _ => Some(next),
+        }
+    }
+
     /// The project on this page whose key is `key`, if one is.
     ///
     /// Compared case-insensitively over ASCII: Jira normalizes project keys to

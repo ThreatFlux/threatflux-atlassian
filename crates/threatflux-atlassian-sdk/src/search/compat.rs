@@ -1,0 +1,559 @@
+//! The offset-shaped search and project listing, kept working on Jira Cloud.
+//!
+//! [`search_issues`](AtlassianClient::search_issues),
+//! [`get_project_issues`](AtlassianClient::get_project_issues) and
+//! [`get_projects`](AtlassianClient::get_projects) predate enhanced search. Their
+//! signatures promise an offset, a total and a plain list, and Jira Cloud no
+//! longer has a route that answers in those terms: `GET /rest/api/2/search` was
+//! removed, and `GET /rest/api/2/project` is deprecated.
+//!
+//! So on Cloud these methods walk the current routes and assemble the old answer.
+//! A Data Center deployment still has the old routes and has neither replacement,
+//! so it keeps being asked the old way. [`AtlassianConfig::is_data_center`]
+//! decides which.
+//!
+//! [`AtlassianConfig::is_data_center`]: crate::config::AtlassianConfig
+
+use std::collections::HashMap;
+
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::json;
+use tracing::{debug, info};
+
+use super::{is_unbounded_jql, SearchRequestError, DEFAULT_MAX_PAGES, MAX_RESULTS_CEILING};
+use crate::client::{preview, AtlassianClient, Idempotency, TransportRequest};
+use crate::error::{AtlassianError, Result};
+use crate::jql::JqlBuilder;
+use crate::types::{IssueSearchResult, JiraIssue, Project};
+
+/// `POST /rest/api/2/search/jql`, as path segments.
+///
+/// The v2 spelling, because [`JiraIssue`] holds a description as the string v2
+/// sends and v3 answers with a document.
+const V2_SEARCH_SEGMENTS: &[&str] = &["rest", "api", "2", "search", "jql"];
+
+/// `GET /rest/api/2/project/search`, as path segments.
+const V2_PROJECT_SEARCH_SEGMENTS: &[&str] = &["rest", "api", "2", "project", "search"];
+
+/// The field set the removed route returned by default.
+const NAVIGABLE_FIELDS: &str = "*navigable";
+
+/// Largest page `GET /rest/api/2/project/search` serves.
+const PROJECT_PAGE_SIZE: usize = 100;
+
+/// One page of `POST /rest/api/2/search/jql`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct V2SearchPage {
+    #[serde(default)]
+    issues: Vec<JiraIssue>,
+    #[serde(default)]
+    next_page_token: Option<String>,
+}
+
+/// One page of `GET /rest/api/2/project/search`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct V2ProjectPage {
+    #[serde(default)]
+    values: Vec<Project>,
+    #[serde(default)]
+    is_last: Option<bool>,
+    #[serde(default)]
+    total: Option<u64>,
+}
+
+/// A window of issues, and how many matched when the walk reached the end.
+struct IssueWindow {
+    issues: Vec<JiraIssue>,
+    /// Every match, or `None` when the walk stopped before the last page.
+    exact_total: Option<usize>,
+    /// Matches seen, inside the window or before it.
+    seen: usize,
+}
+
+impl AtlassianClient {
+    /// Search for issues using JQL, by offset.
+    ///
+    /// On Jira Cloud this walks enhanced search, `POST /rest/api/2/search/jql`,
+    /// and keeps the shape of the removed `GET /rest/api/2/search`. Three things
+    /// follow from that, and [`search_jql`](Self::search_jql) or
+    /// [`search_cursor`](Self::search_cursor) avoid all of them:
+    ///
+    /// - **An offset costs what it skips.** The endpoint pages by token only, so
+    ///   the issues before `start_at` are fetched and dropped.
+    /// - **[`total`](IssueSearchResult::total) is exact only when the window
+    ///   reaches the last match.** Otherwise it is Jira's approximate count, which
+    ///   takes one more request.
+    /// - **The query needs a restriction.** Jira refuses an unbounded query such as
+    ///   `ORDER BY created DESC`, so it is rejected here before it is sent.
+    ///
+    /// A Data Center host, meaning one admitted by
+    /// [`HostPolicy::Allowlist`](crate::HostPolicy::Allowlist) that is not an
+    /// Atlassian Cloud host, is still asked through `GET /rest/api/2/search`.
+    ///
+    /// # Arguments
+    /// * `jql` - Jira Query Language string
+    /// * `start_at` - Index of first result (for pagination)
+    /// * `max_results` - Maximum number of results to return
+    ///
+    /// # Example
+    /// ```rust,no_run
+    /// use threatflux_atlassian_sdk::AtlassianClient;
+    ///
+    /// # tokio_test::block_on(async {
+    /// # let client = AtlassianClient::from_env().unwrap();
+    /// let results = client.search_issues(
+    ///     "project = TEST AND status = 'To Do'",
+    ///     0,
+    ///     50
+    /// ).await.unwrap();
+    ///
+    /// for issue in results.issues {
+    ///     println!("{}: {}", issue.key, issue.fields.summary);
+    /// }
+    /// # });
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`AtlassianError::Validation`] for a blank or unbounded query, before any
+    /// request is made. [`AtlassianError::JiraApi`] if the endpoint stops making
+    /// progress, or if the window needs more than [`DEFAULT_MAX_PAGES`] pages.
+    /// Otherwise whatever the transport returns.
+    pub async fn search_issues(
+        &self,
+        jql: &str,
+        start_at: u32,
+        max_results: u32,
+    ) -> Result<IssueSearchResult> {
+        // The query is not this crate's text. A dedupe query carries the caller's
+        // label scheme, and a `summary ~` term carries whatever the event that
+        // produced it did, so the whole of it is exactly what must not land in an
+        // `info` log that a workflow publishes.
+        info!("Searching issues with a {}-character JQL query", jql.len());
+        debug!("JQL query: {}", preview(jql));
+
+        if self.transport().config().is_data_center() {
+            return self
+                .search_issues_by_offset(jql, start_at, max_results)
+                .await;
+        }
+
+        let window = self.walk_issues(jql, start_at, max_results).await?;
+        let total = match window.exact_total {
+            Some(total) => total,
+            None => usize::try_from(self.approximate_issue_count(jql).await?)
+                .unwrap_or(usize::MAX)
+                .max(window.seen),
+        };
+
+        info!(
+            "Found {} issues (showing {} from index {start_at})",
+            total,
+            window.issues.len(),
+        );
+
+        Ok(IssueSearchResult {
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+            start_at,
+            max_results,
+            issues: window.issues,
+        })
+    }
+
+    /// Get issues for a project.
+    ///
+    /// The query is built from `project_key` and sent the way
+    /// [`search_issues`](Self::search_issues) sends one.
+    ///
+    /// # Arguments
+    /// * `project_key` - Project key (e.g., "PROJ"), quoted and escaped into the
+    ///   generated query by [`crate::jql`]
+    /// * `limit` - Maximum number of results
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AtlassianError::Validation`] when `project_key` contains U+0000,
+    /// which JQL cannot represent.
+    ///
+    /// # Example
+    /// ```rust,no_run
+    /// use threatflux_atlassian_sdk::AtlassianClient;
+    ///
+    /// # tokio_test::block_on(async {
+    /// # let client = AtlassianClient::from_env().unwrap();
+    /// let issues = client.get_project_issues("TEST", 50).await.unwrap();
+    /// println!("Found {} issues in project TEST", issues.len());
+    /// # });
+    /// ```
+    pub async fn get_project_issues(
+        &self,
+        project_key: &str,
+        limit: u32,
+    ) -> Result<Vec<JiraIssue>> {
+        let jql = JqlBuilder::new().eq("project", project_key)?.build()?;
+        if self.transport().config().is_data_center() {
+            return Ok(self.search_issues_by_offset(&jql, 0, limit).await?.issues);
+        }
+        Ok(self.walk_issues(&jql, 0, limit).await?.issues)
+    }
+
+    /// Get every project the credentials can see.
+    ///
+    /// On Jira Cloud this walks paginated `GET /rest/api/2/project/search` to its
+    /// end. A Data Center host is asked through `GET /rest/api/2/project`, which
+    /// Atlassian deprecated on Cloud. Use
+    /// [`search_projects`](Self::search_projects) to filter, or to stop after one
+    /// page.
+    ///
+    /// # Example
+    /// ```rust,no_run
+    /// use threatflux_atlassian_sdk::AtlassianClient;
+    ///
+    /// # tokio_test::block_on(async {
+    /// # let client = AtlassianClient::from_env().unwrap();
+    /// let projects = client.get_projects().await.unwrap();
+    /// for project in projects {
+    ///     println!("Project: {} ({})", project.name, project.key);
+    /// }
+    /// # });
+    /// ```
+    pub async fn get_projects(&self) -> Result<Vec<Project>> {
+        info!("Getting accessible projects");
+
+        if self.transport().config().is_data_center() {
+            let response = self
+                .transport()
+                .send(TransportRequest::new(
+                    Method::GET,
+                    &["rest", "api", "2", "project"],
+                    Idempotency::Safe,
+                ))
+                .await?;
+            return Ok(response.json().await?);
+        }
+
+        let mut projects: Vec<Project> = Vec::new();
+        loop {
+            let params = HashMap::from([
+                ("startAt".to_string(), projects.len().to_string()),
+                ("maxResults".to_string(), PROJECT_PAGE_SIZE.to_string()),
+            ]);
+            let page: V2ProjectPage = self
+                .transport()
+                .send(
+                    TransportRequest::new(
+                        Method::GET,
+                        V2_PROJECT_SEARCH_SEGMENTS,
+                        Idempotency::Safe,
+                    )
+                    .query(&params),
+                )
+                .await?
+                .json()
+                .await?;
+
+            let served = page.values.len();
+            projects.extend(page.values);
+            let reached_total = page
+                .total
+                .is_some_and(|total| u64::try_from(projects.len()).unwrap_or(u64::MAX) >= total);
+            if served == 0 || page.is_last == Some(true) || reached_total {
+                break;
+            }
+        }
+
+        info!("Retrieved {} projects", projects.len());
+        Ok(projects)
+    }
+
+    /// Collects up to `max_results` issues after the first `start_at`.
+    async fn walk_issues(&self, jql: &str, start_at: u32, max_results: u32) -> Result<IssueWindow> {
+        if jql.trim().is_empty() {
+            return Err(SearchRequestError::BlankJql.into());
+        }
+        if is_unbounded_jql(jql) {
+            return Err(SearchRequestError::UnboundedJql.into());
+        }
+
+        let skip = usize::try_from(start_at).unwrap_or(usize::MAX);
+        let end = skip.saturating_add(usize::try_from(max_results).unwrap_or(usize::MAX));
+        let ceiling = usize::try_from(MAX_RESULTS_CEILING).unwrap_or(usize::MAX);
+        let mut window = IssueWindow {
+            issues: Vec::new(),
+            exact_total: None,
+            seen: 0,
+        };
+        let mut token: Option<String> = None;
+
+        for _ in 0..DEFAULT_MAX_PAGES {
+            if window.seen >= end {
+                return Ok(window);
+            }
+
+            let mut body = json!({
+                "jql": jql,
+                "fields": [NAVIGABLE_FIELDS],
+                "maxResults": (end - window.seen).min(ceiling),
+            });
+            if let Some(token) = &token {
+                body["nextPageToken"] = json!(token);
+            }
+            let page: V2SearchPage = self
+                .transport()
+                .send(
+                    TransportRequest::new(Method::POST, V2_SEARCH_SEGMENTS, Idempotency::ReadOnly)
+                        .json(&body),
+                )
+                .await?
+                .json()
+                .await?;
+
+            for issue in page.issues {
+                if window.seen >= skip && window.seen < end {
+                    window.issues.push(issue);
+                }
+                window.seen += 1;
+            }
+
+            let next = page.next_page_token.filter(|next| !next.trim().is_empty());
+            if next.is_none() {
+                window.exact_total = Some(window.seen);
+                return Ok(window);
+            }
+            if next == token {
+                return Err(AtlassianError::jira_api(
+                    "enhanced search repeated the page token it had just issued, so another request would ask the same question again",
+                    None,
+                ));
+            }
+            token = next;
+        }
+
+        if window.seen >= end {
+            return Ok(window);
+        }
+        Err(AtlassianError::jira_api(
+            format!(
+                "the requested window needs more than {DEFAULT_MAX_PAGES} pages of enhanced search; use a search cursor, which has configurable limits"
+            ),
+            None,
+        ))
+    }
+
+    /// Runs the offset search a Data Center deployment still serves.
+    async fn search_issues_by_offset(
+        &self,
+        jql: &str,
+        start_at: u32,
+        max_results: u32,
+    ) -> Result<IssueSearchResult> {
+        let params = HashMap::from([
+            ("jql".to_string(), jql.to_string()),
+            ("startAt".to_string(), start_at.to_string()),
+            ("maxResults".to_string(), max_results.to_string()),
+        ]);
+        let response = self
+            .transport()
+            .send(
+                TransportRequest::new(
+                    Method::GET,
+                    &["rest", "api", "2", "search"],
+                    Idempotency::Safe,
+                )
+                .query(&params),
+            )
+            .await?;
+        Ok(response.json().await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+    use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+    use crate::config::{AtlassianConfig, HostPolicy};
+    use crate::error::AtlassianError;
+    use crate::AtlassianClient;
+
+    const SEARCH: &str = "/rest/api/2/search/jql";
+    const COUNT: &str = "/rest/api/3/search/approximate-count";
+    const PROJECTS: &str = "/rest/api/2/project/search";
+
+    fn client_for(mock: &JiraMock) -> AtlassianClient {
+        let config = AtlassianConfig::builder()
+            .base_url(mock.uri())
+            .username("test@example.com")
+            .api_token("test-token")
+            .host_policy(HostPolicy::Loopback)
+            .build()
+            .expect("a loopback config builds");
+        AtlassianClient::new(config).expect("a client builds")
+    }
+
+    fn issue(number: u32) -> Value {
+        json!({
+            "id": format!("{}", 10_000 + number),
+            "key": format!("KAN-{number}"),
+            "fields": {
+                "summary": format!("Issue {number}"),
+                "issuetype": {"id": "1", "name": "Task", "subtask": false},
+                "status": {"id": "1", "name": "To Do"},
+                "project": {"id": "1", "key": "KAN", "name": "Kanban"},
+                "labels": []
+            }
+        })
+    }
+
+    fn page(numbers: std::ops::Range<u32>, token: Option<&str>) -> Step {
+        let mut body = json!({
+            "issues": numbers.map(issue).collect::<Vec<_>>(),
+            "isLast": token.is_none(),
+        });
+        if let Some(token) = token {
+            body["nextPageToken"] = json!(token);
+        }
+        Step::json(200, &body)
+    }
+
+    #[tokio::test]
+    async fn a_search_that_reaches_the_last_page_counts_exactly() {
+        let mock = JiraMock::start().await;
+        mock.stub("POST", SEARCH, page(1..4, None)).await;
+
+        let result = client_for(&mock)
+            .search_issues("project = KAN", 0, 50)
+            .await
+            .expect("the search succeeds");
+
+        assert_eq!(result.total, 3);
+        assert_eq!(result.issues.len(), 3);
+        assert_eq!(result.max_results, 50);
+        let journal = mock.journal().await;
+        assert_eq!(journal.len(), 1, "an exact total needs no count request");
+        assert_eq!(
+            journal[0].body_json(),
+            Some(json!({"jql": "project = KAN", "fields": ["*navigable"], "maxResults": 50}))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_offset_walks_tokens_and_drops_what_it_skips() {
+        let mock = JiraMock::start().await;
+        mock.script(
+            "POST",
+            SEARCH,
+            vec![
+                page(1..3, Some("t1")),
+                // A page may be empty and still not be the last one.
+                page(0..0, Some("t2")),
+                page(3..5, Some("t3")),
+            ],
+        )
+        .await;
+        mock.stub("POST", COUNT, Step::json(200, &json!({"count": 40})))
+            .await;
+
+        let result = client_for(&mock)
+            .search_issues("project = KAN", 1, 3)
+            .await
+            .expect("the search succeeds");
+
+        let keys: Vec<_> = result
+            .issues
+            .iter()
+            .map(|issue| issue.key.as_str())
+            .collect();
+        assert_eq!(keys, ["KAN-2", "KAN-3", "KAN-4"]);
+        assert_eq!(result.start_at, 1);
+        assert_eq!(result.total, 40, "more pages remain, so Jira is asked");
+        let tokens: Vec<_> = mock
+            .journal()
+            .await
+            .iter()
+            .filter(|request| request.path == SEARCH)
+            .map(|request| request.body_json().expect("json")["nextPageToken"].clone())
+            .collect();
+        assert_eq!(tokens, [Value::Null, json!("t1"), json!("t2")]);
+    }
+
+    #[tokio::test]
+    async fn an_approximate_total_is_never_below_what_was_seen() {
+        let mock = JiraMock::start().await;
+        mock.stub("POST", SEARCH, page(1..3, Some("t1"))).await;
+        mock.stub("POST", COUNT, Step::json(200, &json!({"count": 0})))
+            .await;
+
+        let result = client_for(&mock)
+            .search_issues("project = KAN", 0, 2)
+            .await
+            .expect("the search succeeds");
+
+        assert_eq!(result.total, 2);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_page_token_is_an_error_and_not_a_loop() {
+        let mock = JiraMock::start().await;
+        mock.stub("POST", SEARCH, page(0..0, Some("same"))).await;
+
+        let error = client_for(&mock)
+            .search_issues("project = KAN", 0, 5)
+            .await
+            .expect_err("no progress is possible");
+
+        assert!(error.to_string().contains("page token"), "{error}");
+        mock.assert_call_count("POST", SEARCH, 2).await;
+    }
+
+    #[tokio::test]
+    async fn an_unbounded_query_is_refused_before_it_is_sent() {
+        let mock = JiraMock::start().await;
+        for jql in ["", "ORDER BY created DESC", "  order  by key"] {
+            assert!(
+                matches!(
+                    client_for(&mock).search_issues(jql, 0, 1).await,
+                    Err(AtlassianError::Validation { .. })
+                ),
+                "{jql:?}"
+            );
+        }
+        assert_eq!(mock.journal().await.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn every_project_page_is_read() {
+        let mock = JiraMock::start().await;
+        mock.script(
+            "GET",
+            PROJECTS,
+            vec![
+                Step::json(
+                    200,
+                    &json!({"startAt": 0, "maxResults": 100, "total": 2, "isLast": false,
+                            "values": [{"id": "1", "key": "KAN", "name": "Kanban"}]}),
+                ),
+                Step::json(
+                    200,
+                    &json!({"startAt": 1, "maxResults": 100, "total": 2, "isLast": true,
+                            "values": [{"id": "2", "key": "OPS", "name": "Operations"}]}),
+                ),
+            ],
+        )
+        .await;
+
+        let projects = client_for(&mock).get_projects().await.expect("lists");
+
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[1].key, "OPS");
+        let journal = mock.journal().await;
+        assert_eq!(journal.len(), 2);
+        assert!(journal[1]
+            .query
+            .as_deref()
+            .is_some_and(|query| query.contains("startAt=1")));
+    }
+}

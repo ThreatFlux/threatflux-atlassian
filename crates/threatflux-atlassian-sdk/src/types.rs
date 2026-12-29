@@ -49,8 +49,10 @@ pub struct IssueFields {
     #[serde(rename = "resolutiondate")]
     pub resolution_date: Option<String>,
     /// Issue labels
+    #[serde(default)]
     pub labels: Vec<String>,
-    /// Components
+    /// Components. Empty for a project type that has none.
+    #[serde(default)]
     pub components: Vec<Component>,
     /// Parent issue, for a subtask or a child of an epic.
     ///

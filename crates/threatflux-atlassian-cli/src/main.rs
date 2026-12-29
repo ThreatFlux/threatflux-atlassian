@@ -96,7 +96,11 @@ enum Commands {
         #[arg(value_name = "KEY")]
         issue: String,
     },
-    /// Compatibility search using upstream-deprecated GET /rest/api/2/search.
+    /// Search issues with JQL.
+    ///
+    /// The query needs a restriction: Jira refuses `ORDER BY` on its own. `--start`
+    /// skips results by reading past them, and `total` is approximate unless the
+    /// output reaches the last match.
     IssueSearch {
         #[arg(long, value_name = "JQL", required = true)]
         jql: String,
@@ -105,14 +109,14 @@ enum Commands {
         #[arg(long, value_name = "LIMIT")]
         limit: Option<u32>,
     },
-    /// Compatibility project list using deprecated GET /rest/api/2/project.
+    /// List every project the credentials can see.
     ProjectsList,
     /// Retrieve a specific project by key or ID.
     ProjectGet {
         #[arg(value_name = "KEY_OR_ID")]
         project: String,
     },
-    /// Compatibility project search using deprecated GET /rest/api/2/search.
+    /// List the issues of one project. `--start` and `total` work as in `issue-search`.
     ProjectIssues {
         #[arg(value_name = "KEY")]
         project: String,

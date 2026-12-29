@@ -58,6 +58,21 @@ mod reasons {
     pub(super) const TOO_LONG: &str = "it is longer than 255 characters";
 }
 
+/// Whether `jql` orders every issue there is without restricting any.
+///
+/// Jira calls such a query unbounded and refuses it. Only the shape that needs no
+/// parser to recognize is caught here -- a query that opens with `ORDER BY` --
+/// and anything subtler is left for Jira to judge.
+pub(super) fn is_unbounded_jql(jql: &str) -> bool {
+    let mut words = jql.split_whitespace();
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("order"))
+        && words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("by"))
+}
+
 /// Why a [`SearchRequest`] cannot be sent.
 ///
 /// Converts into [`AtlassianError::Validation`]: a malformed request is a
@@ -73,6 +88,15 @@ pub enum SearchRequestError {
     /// The JQL was empty or only whitespace, which would match every issue.
     #[error("search request JQL cannot be blank")]
     BlankJql,
+
+    /// The JQL only orders its results and restricts nothing.
+    ///
+    /// Jira's enhanced search and its approximate count both answer an unbounded
+    /// query with a 400.
+    #[error(
+        "search request JQL has no search restriction, which Jira refuses; add one, such as a project or a date range, before ORDER BY"
+    )]
+    UnboundedJql,
 
     /// No fields were named. See [`SearchRequest::validate`].
     #[error(
@@ -393,9 +417,11 @@ impl SearchRequest {
 
     /// Checks everything that can be checked without asking Jira.
     ///
-    /// The two rules worth stating outright, because neither is obvious from
-    /// the endpoint:
+    /// The rules worth stating outright, because none is obvious from the
+    /// endpoint:
     ///
+    /// - **A query that only orders is rejected.** Jira requires a bounded query,
+    ///   one with a search restriction, and answers `ORDER BY key DESC` with a 400.
     /// - **An empty `fields` list is rejected.** Sending no fields is legal and
     ///   returns issue ids only, so an empty list is far likelier to be a
     ///   caller who meant "all of them" than one who meant "none of them". A
@@ -410,6 +436,10 @@ impl SearchRequest {
     pub fn validate(&self) -> Result<(), SearchRequestError> {
         if self.jql.trim().is_empty() {
             return Err(SearchRequestError::BlankJql);
+        }
+
+        if is_unbounded_jql(&self.jql) {
+            return Err(SearchRequestError::UnboundedJql);
         }
 
         if self.fields.is_empty() {

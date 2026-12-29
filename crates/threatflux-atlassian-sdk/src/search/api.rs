@@ -29,7 +29,8 @@ use serde_json::json;
 use tracing::{debug, info, warn};
 
 use super::{
-    RawSearchPage, SearchIssue, SearchPage, SearchRequest, SearchRequestError, DEFAULT_MAX_PAGES,
+    is_unbounded_jql, ProjectSearchPage, ProjectSearchQuery, RawSearchPage, SearchIssue,
+    SearchPage, SearchRequest, SearchRequestError, DEFAULT_MAX_PAGES,
 };
 use crate::client::{preview, AtlassianClient, Idempotency, TransportRequest};
 use crate::error::{AtlassianError, Result};
@@ -39,6 +40,9 @@ const SEARCH_SEGMENTS: &[&str] = &["rest", "api", "3", "search", "jql"];
 
 /// `POST /rest/api/3/search/approximate-count`, as path segments.
 const COUNT_SEGMENTS: &[&str] = &["rest", "api", "3", "search", "approximate-count"];
+
+/// `GET /rest/api/3/project/search`, as path segments.
+const PROJECT_SEARCH_SEGMENTS: &[&str] = &["rest", "api", "3", "project", "search"];
 
 /// The body of `POST /rest/api/3/search/approximate-count`.
 ///
@@ -192,13 +196,17 @@ impl AtlassianClient {
     ///
     /// # Errors
     ///
-    /// [`AtlassianError::Validation`] if `jql` is blank, before any request is
-    /// made — a blank query would match every issue in the instance. Otherwise
+    /// [`AtlassianError::Validation`] if `jql` is blank or has no search
+    /// restriction, before any request is made: Jira counts bounded queries only.
+    /// Otherwise
     /// whatever the transport returns, plus a parse error if the count cannot be
     /// read.
     pub async fn approximate_issue_count(&self, jql: &str) -> Result<u64> {
         if jql.trim().is_empty() {
             return Err(SearchRequestError::BlankJql.into());
+        }
+        if is_unbounded_jql(jql) {
+            return Err(SearchRequestError::UnboundedJql.into());
         }
 
         info!(
@@ -309,6 +317,41 @@ impl AtlassianClient {
         ))
     }
 
+    /// Reads one page of `GET /rest/api/3/project/search`.
+    ///
+    /// Advance with [`ProjectSearchPage::next_start_at`]. To list every project,
+    /// [`get_projects`](Self::get_projects) walks the pages itself.
+    ///
+    /// # Example
+    /// ```rust,no_run
+    /// use threatflux_atlassian_sdk::search::ProjectSearchQuery;
+    /// use threatflux_atlassian_sdk::AtlassianClient;
+    ///
+    /// # tokio_test::block_on(async {
+    /// # let client = AtlassianClient::from_env().unwrap();
+    /// let page = client
+    ///     .search_projects(&ProjectSearchQuery::matching("KAN"))
+    ///     .await
+    ///     .unwrap();
+    /// println!("{:?}", page.find_by_key("KAN"));
+    /// # });
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Whatever the transport returns, plus a parse error if the page cannot be
+    /// read.
+    pub async fn search_projects(&self, query: &ProjectSearchQuery) -> Result<ProjectSearchPage> {
+        info!("Searching Jira projects");
+        let params = query.query_params();
+        let mut request =
+            TransportRequest::new(Method::GET, PROJECT_SEARCH_SEGMENTS, Idempotency::Safe);
+        if !params.is_empty() {
+            request = request.query(&params);
+        }
+        Ok(self.transport().send(request).await?.json().await?)
+    }
+
     /// Validates `request`, then sends it to `POST /rest/api/3/search/jql`.
     ///
     /// Shared by the typed and raw readers so there is one request shape, one
@@ -362,7 +405,7 @@ mod tests {
     use super::{ApproximateCountResponse, DEFAULT_MAX_PAGES};
     use crate::config::{AtlassianConfig, HostPolicy};
     use crate::error::AtlassianError;
-    use crate::search::{SearchPage, SearchRequest};
+    use crate::search::{ProjectSearchQuery, SearchPage, SearchRequest};
     use crate::AtlassianClient;
     use serde_json::{json, Value};
     use std::future::Future;
@@ -456,6 +499,54 @@ mod tests {
                 "reconcileIssues": [10_042]
             }))
         );
+    }
+
+    #[tokio::test]
+    async fn a_project_search_sends_its_query_and_knows_the_next_offset() {
+        const PROJECTS: &str = "/rest/api/3/project/search";
+        let mock = JiraMock::start().await;
+        mock.stub(
+            "GET",
+            PROJECTS,
+            Step::json(
+                200,
+                &json!({"startAt": 0, "maxResults": 1, "total": 2, "isLast": false,
+                        "values": [{"id": "10000", "key": "KAN", "name": "Kanban",
+                                    "projectTypeKey": "software"}]}),
+            ),
+        )
+        .await;
+
+        let page = client_for(&mock)
+            .search_projects(&ProjectSearchQuery::matching("kan").with_max_results(1))
+            .await
+            .expect("the search succeeds");
+
+        assert!(page.find_by_key("KAN").is_some());
+        assert_eq!(page.next_start_at(), Some(1));
+        let query = only_request(&mock).await.query.expect("a query string");
+        assert!(query.contains("query=kan"), "{query}");
+        assert!(query.contains("maxResults=1"), "{query}");
+    }
+
+    #[tokio::test]
+    async fn an_unbounded_query_is_refused_by_the_search_and_the_count() {
+        let mock = JiraMock::start().await;
+        let client = client_for(&mock);
+
+        for outcome in [
+            client
+                .search_jql(&SearchRequest::new("ORDER BY key DESC"))
+                .await
+                .map(|_| ()),
+            client
+                .approximate_issue_count("order by key")
+                .await
+                .map(|_| ()),
+        ] {
+            assert!(matches!(outcome, Err(AtlassianError::Validation { .. })));
+        }
+        assert_eq!(mock.journal().await.len(), 0);
     }
 
     #[tokio::test]

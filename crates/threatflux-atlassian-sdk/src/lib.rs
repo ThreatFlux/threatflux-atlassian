@@ -30,16 +30,15 @@
 //! [Basic authentication guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/)
 //! before designing a distributable integration.
 //!
-//! ## Legacy Jira endpoint warning
+//! ## Search and project listing
 //!
-//! [`AtlassianClient::search_issues`] and [`AtlassianClient::get_project_issues`]
-//! call `GET /rest/api/2/search`, which Atlassian marks as currently being removed.
-//! [`AtlassianClient::get_projects`] calls the deprecated non-paginated
-//! `GET /rest/api/2/project` route. These helpers remain available for compatibility,
-//! but new implementations should use enhanced search at `/rest/api/2/search/jql`
-//! and paginated project search at `/rest/api/2/project/search`. Both replacements are
-//! modelled: see [`search`] for the typed request, page, and cursor types, and
-//! [`AtlassianClient::v3`] for the v3 issue surface. See the
+//! [`search`] holds the token-paged search Jira Cloud serves today, sent with
+//! [`AtlassianClient::search_jql`] and [`AtlassianClient::search_cursor`], and paged
+//! project search, sent with [`AtlassianClient::search_projects`].
+//! [`AtlassianClient::search_issues`], [`AtlassianClient::get_project_issues`] and
+//! [`AtlassianClient::get_projects`] keep their offset-shaped signatures and walk the
+//! same current routes on Jira Cloud; a Data Center host is asked through the older
+//! ones. See the
 //! [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
 //! and [project deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
 //!

@@ -22,9 +22,9 @@ environment-driven configuration, and helpers used by the ThreatFlux Atlassian C
 ## Features
 
 - Focused Jira issue create, read, and field-update operations
-- Legacy JQL search and pagination inputs through an upstream-deprecated route
+- JQL search by token page, by cursor, or by offset
 - Comments, assignees, issue links, attachments, and changelogs
-- Individual project lookup, a legacy non-paginated project list, users, fields, custom fields, and workflow transitions
+- Project lookup and paged project search, users, fields, custom fields, and workflow transitions
 - API-token Basic authentication for Jira Cloud scripts and automation
 - rustls transport with certificate verification by default and an optional custom trust root
 - Plain environment inputs, and FluxEncrypt-compatible encrypted ones behind the `encrypted-env` feature
@@ -82,13 +82,13 @@ when designing a distributable integration.
 
 | Area | Methods |
 | --- | --- |
-| Issues | `get_issue`, `create_issue_key`, `create_issue` (creates, then reads the issue back), `update_issue`; `get_project_issues` uses the legacy issue-search route |
-| Search | `search_issues` uses an upstream-deprecated route; `search_users` |
+| Issues | `get_issue`, `create_issue_key`, `create_issue` (creates, then reads the issue back), `update_issue`, `get_project_issues` |
+| Search | `search_jql`, `search_jql_raw`, `search_cursor`, `find_issue_by_jql`, `approximate_issue_count`; `search_issues` by offset; `search_users` |
 | Comments and history | `add_issue_comment`, `get_issue_comments`, `get_issue_changelog` |
 | Assignment and links | `assign_issue`, `create_issue_link`, `delete_issue_link` |
 | Attachments | `add_issue_attachment` (one file per call) |
 | Workflow | `get_issue_transitions`, `transition_issue`, `transition_issue_by_name` |
-| Projects and identity | `get_project`, `get_myself`; `get_projects` uses the legacy non-paginated route |
+| Projects and identity | `get_project`, `search_projects`, `get_projects`, `get_myself` |
 | Fields | `get_fields`, `find_custom_field_id`, `update_custom_field`, `update_story_points` |
 | Connectivity | `health_check` (calls the current-user endpoint) |
 
@@ -97,19 +97,19 @@ configuration, issue type, field schema, and authenticated account permissions. 
 [Jira Cloud REST API v2 reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/intro/) for server-side
 behavior.
 
-### Legacy endpoint compatibility
+### Search and project listing
 
-> [!WARNING]
-> `search_issues` and `get_project_issues` call `GET /rest/api/2/search`, which Atlassian marks as currently being
-> removed. `get_projects` calls deprecated `GET /rest/api/2/project` rather than paginated project search. The methods
-> remain public for compatibility, but new integrations should not depend on them.
+`search_issues`, `get_project_issues` and `get_projects` predate Jira's token-paged search. Atlassian removed
+`GET /rest/api/2/search` and deprecated `GET /rest/api/2/project`, so on Jira Cloud these methods walk
+`POST /rest/api/2/search/jql` and `GET /rest/api/2/project/search` and return the same types as before. An offset is
+served by reading past what it skips, and `total` is Jira's approximate count unless the results reach the last match.
+Every query needs a search restriction. A Data Center host, admitted with `HostPolicy::Allowlist`, is still asked through
+the older routes.
 
-Atlassian documents enhanced issue search at `GET` or `POST /rest/api/2/search/jql` and paginated project search at
-`GET /rest/api/2/project/search`. Both replacements are modelled: the `search` module carries the typed request, page,
-and cursor types, and `client.v3()` carries the v3 issue surface. New work should use those rather than the helpers above.
-See Atlassian's [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
+New work should use `search_jql`, `search_cursor` and `search_projects`, which expose the pages directly, and
+`client.v3()` for the v3 issue surface. See Atlassian's
+[issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
 and [project endpoint deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
-The other direct operations in the table remain the supported SDK path.
 
 ## Configuration
 
@@ -259,8 +259,8 @@ legacy API shape and stops before making an MCP request.
 | Example | Purpose | Makes remote changes? |
 | --- | --- | --- |
 | [`quickstart.rs`](examples/quickstart.rs) | Fetch one Jira issue from environment config | No |
-| [`jira_example.rs`](examples/jira_example.rs) | Explore direct reads, including retained legacy list/search helpers, and construct a create request | Reads Jira; does not create the sample issue |
-| [`ticket_management.rs`](examples/ticket_management.rs) | Demonstrate ticket/custom-field workflows and retained legacy JQL search | Performs reads; review before adapting |
+| [`jira_example.rs`](examples/jira_example.rs) | Explore direct reads, including project listing and search, and construct a create request | Reads Jira; does not create the sample issue |
+| [`ticket_management.rs`](examples/ticket_management.rs) | Demonstrate ticket/custom-field workflows and JQL search | Performs reads; review before adapting |
 | [`remote_mcp_example.rs`](examples/remote_mcp_example.rs) | Show the retained legacy OAuth API shape and migration warning | No MCP request |
 
 ## Security

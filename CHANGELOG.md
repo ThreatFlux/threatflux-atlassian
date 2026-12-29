@@ -9,8 +9,20 @@ the notes of its GitHub Release.
 
 ## [Unreleased]
 
+### Added
+
+- `AtlassianClient::search_projects` sends `ProjectSearchQuery` to paged project search, and
+  `ProjectSearchPage::next_start_at` gives the next offset.
+
 ### Fixed
 
+- `search_issues`, `get_project_issues`, `get_projects` and the CLI's `issue-search`, `project-issues` and
+  `projects-list` work on Jira Cloud again. They called `GET /rest/api/2/search`, which Atlassian removed, and the
+  deprecated `GET /rest/api/2/project`; they now walk `POST /rest/api/2/search/jql` and
+  `GET /rest/api/2/project/search`. Signatures, flags and output stay the same. `total` is approximate unless the
+  results reach the last match. A Data Center host is still asked through the older routes.
+- A query that only orders its results is refused before it is sent, as `SearchRequestError::UnboundedJql`. Jira answers
+  one with a 400.
 - `get_issue`, `create_issue` and `search_issues` read an issue that has a parent. Jira nests the parent as a summary
   with no project, labels or components, which failed the whole reply. `create_issue` could therefore report an error
   for a child issue it had just created.

@@ -337,8 +337,8 @@ fn a_successful_request_cycle_puts_no_credential_in_the_trace_log() {
     let ((), log) = capture_async(async {
         let mock = JiraMock::start().await;
         mock.stub(
-            "GET",
-            "/rest/api/2/search",
+            "POST",
+            "/rest/api/2/search/jql",
             Step::json_str(200, fixtures::jira_body("search-empty")),
         )
         .await;
@@ -366,7 +366,7 @@ fn a_successful_request_cycle_puts_no_credential_in_the_trace_log() {
     // A capture that recorded nothing would satisfy every absence assertion in
     // this file, so the sweep asserts it has something to sweep.
     assert!(
-        log.contains("Making GET request"),
+        log.contains("Making POST request"),
         "the transport logged nothing, so the sweep is vacuous: {log}"
     );
     scanner().assert_clean("the trace log of a successful request cycle", &log);
@@ -383,8 +383,8 @@ fn a_jira_error_body_reaches_neither_the_error_nor_the_log_by_default() {
     let (result, log) = capture_async(async {
         let mock = JiraMock::start().await;
         mock.stub(
-            "GET",
-            "/rest/api/2/search",
+            "POST",
+            "/rest/api/2/search/jql",
             Step::json(
                 500,
                 &serde_json::json!({
@@ -439,8 +439,8 @@ fn opting_into_the_body_widens_the_error_and_never_the_log() {
     let (result, log) = capture_async(async {
         let mock = JiraMock::start().await;
         mock.stub(
-            "GET",
-            "/rest/api/2/search",
+            "POST",
+            "/rest/api/2/search/jql",
             Step::json(
                 400,
                 &serde_json::json!({ "errorMessages": [RESPONSE_CANARY] }),

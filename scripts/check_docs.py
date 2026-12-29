@@ -663,7 +663,7 @@ def check_sections(docs: dict[Path, str], errors: list[str]) -> None:
             "Security",
             "License",
             "Remote MCP Status",
-            "Legacy Jira Search and Project Listing",
+            "Search and Project Listing",
             "Version and Release Channels",
         ],
         SDK_README: [

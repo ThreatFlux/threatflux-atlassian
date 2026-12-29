@@ -14,17 +14,22 @@ environment management.
 
 The CLI currently focuses on direct Jira REST workflows built on top of the shared SDK.
 
-> [!WARNING]
-> `issue-search` and `project-issues` use upstream-deprecated `GET /rest/api/2/search`; `projects-list` uses deprecated
-> `GET /rest/api/2/project`. Treat these commands as compatibility tools, not foundations for new automation. Atlassian
-> documents enhanced search at `/rest/api/2/search/jql` and paginated project search at `/rest/api/2/project/search`.
-> See the official [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
-> and [project deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
+`issue-search`, `project-issues` and `projects-list` run on Jira's current routes, `POST /rest/api/2/search/jql` and
+`GET /rest/api/2/project/search`. Earlier releases called `GET /rest/api/2/search`, which Atlassian removed, and
+deprecated `GET /rest/api/2/project`. The flags and the output are unchanged, with three things to know:
+
+- `--start` reads past the results it skips, so a large offset is slow;
+- `total` is approximate unless the output reaches the last match;
+- a query needs a search restriction: `ORDER BY created DESC` on its own is refused.
+
+See the official [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
+and [project deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
 
 ## Key Capabilities
 
 - Fetch profile + API health
-- Get issues; retained legacy commands search issues and list project issues via JQL
+- Get issues, search them with JQL, and list the issues of a project
+- List projects
 - List/find Jira fields
 - Create issues from JSON payloads
 - Update arbitrary issue fields, story points, or custom fields
@@ -89,7 +94,7 @@ cargo build -p threatflux-atlassian-cli --release
 # Show authenticated Jira user profile
 ./target/release/tflux-atlassian profile
 
-# Legacy issue search command; use Atlassian's enhanced search endpoint for new integrations
+# Search issues; the query needs a restriction such as a project
 ./target/release/tflux-atlassian issue-search --jql "project = SEC ORDER BY created DESC" --limit 25
 
 # Get one issue
@@ -128,6 +133,9 @@ cargo build -p threatflux-atlassian-cli --release
 ```
 
 All successful command outputs are emitted as JSON.
+
+`issue-create` prints the stored issue. If Jira created it and the read that follows fails, the command still succeeds
+and prints the new `key` with a `read_back_error`, so a retry on failure cannot create a second issue.
 
 `issue-update` accepts a fields-only update payload:
 

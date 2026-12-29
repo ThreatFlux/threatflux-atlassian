@@ -72,19 +72,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-### Legacy search and project-list helpers
+### Search and project listing
 
-`search_issues` and `get_project_issues` call `GET /rest/api/2/search`, which Atlassian marks as currently being
-removed. `get_projects` calls deprecated, non-paginated `GET /rest/api/2/project`. They are retained for compatibility,
-not recommended for new integrations. Atlassian's replacements are enhanced `/rest/api/2/search/jql` and paginated
-`/rest/api/2/project/search`, and this SDK models them, on the v3 spelling of the same two routes, in
-`threatflux_atlassian_sdk::search`: `SearchRequest` and `SearchPage` for `POST /rest/api/3/search/jql`, the
-token-paginated `SearchCursor` for walking it, and `ProjectSearchQuery`/`ProjectSearchPage` for
-`GET /rest/api/3/project/search`. Send a search with `client.search_jql`, `client.find_issue_by_jql`, or
-`client.search_cursor`; ADF-shaped reads and writes hang off `client.v3()`. Enhanced search is not a drop-in for the
-legacy helpers: it paginates by opaque `nextPageToken` rather than `startAt` and returns no total, so port to `search`
-rather than wrapping it behind the old signature. The project-search models are types only — no client method sends
-them yet, so `get_projects` is still the sole project listing this SDK calls. See the official
+Enhanced search lives in `threatflux_atlassian_sdk::search`: `SearchRequest` and `SearchPage` for
+`POST /rest/api/3/search/jql`, the token-paginated `SearchCursor` for walking it, and
+`ProjectSearchQuery`/`ProjectSearchPage` for `GET /rest/api/3/project/search`. Send them with `client.search_jql`,
+`client.find_issue_by_jql`, `client.search_cursor` and `client.search_projects`; ADF-shaped reads and writes hang off
+`client.v3()`.
+
+`search_issues`, `get_project_issues` and `get_projects` keep their older, offset-shaped signatures. Atlassian removed
+`GET /rest/api/2/search` and deprecated `GET /rest/api/2/project`, so on Jira Cloud these helpers walk
+`POST /rest/api/2/search/jql` and `GET /rest/api/2/project/search` and assemble the old answer:
+
+- an offset is served by reading past the results it skips;
+- `total` is exact when the results reach the last match, and Jira's approximate count otherwise;
+- a query without a search restriction, such as `ORDER BY created DESC`, is refused before it is sent.
+
+A Data Center host admitted with `HostPolicy::Allowlist` is still asked through the older routes. See the official
 [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/) and
 [project deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
 
@@ -136,8 +140,8 @@ tflux-atlassian issue-changelog KAN-123 --limit 25
 tflux-atlassian issue-transition KAN-123 --status "In Progress"
 ```
 
-`issue-search` and `project-issues` use the legacy issue-search route; `projects-list` uses the legacy project-list
-route. Keep those commands out of new automation until they are backed by Atlassian's current endpoints.
+`issue-search`, `project-issues` and `projects-list` run on Jira's current endpoints. `--start` skips results by reading
+past them, and `total` is approximate unless the output reaches the last match.
 
 The standalone comment command does not transition the issue. Use `issue-update`
 with a JSON body containing a `fields` object for general edits such as summary,

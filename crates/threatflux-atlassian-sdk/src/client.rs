@@ -7,12 +7,11 @@ use crate::config::AtlassianConfig;
 use crate::error::{
     map_error_response, AtlassianError, DiagnosticsPolicy, FailureContext, FailureShape, Result,
 };
-use crate::jql::JqlBuilder;
 use crate::retry::read_retry_delay;
 use crate::secret::zeroize_string;
 use crate::types::{
-    CreateIssueRequest, IssueSearchResult, IssueTransition, IssueTransitionsResponse, JiraField,
-    JiraIssue, JiraUser, Project, UpdateIssueRequest,
+    CreateIssueRequest, IssueTransition, IssueTransitionsResponse, JiraField, JiraIssue, JiraUser,
+    Project, UpdateIssueRequest,
 };
 use crate::v3::JiraV3;
 use base64::prelude::*;
@@ -148,6 +147,11 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
+    /// The configuration this transport was built from.
+    pub(crate) const fn config(&self) -> &AtlassianConfig {
+        &self.config
+    }
+
     /// Build the HTTP client described by `config`.
     fn new(config: AtlassianConfig) -> Result<Self> {
         let mut client_builder = ClientBuilder::new()
@@ -885,79 +889,6 @@ impl AtlassianClient {
         })
     }
 
-    /// Search for issues using JQL through Jira's legacy GET search route.
-    ///
-    /// # Upstream deprecation
-    ///
-    /// This compatibility helper calls `GET /rest/api/2/search`, which Atlassian
-    /// marks as currently being removed. It does not implement enhanced search at
-    /// `/rest/api/2/search/jql`; use an implementation of that current endpoint for
-    /// new integrations. See Atlassian's
-    /// [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/).
-    ///
-    /// # Arguments
-    /// * `jql` - Jira Query Language string
-    /// * `start_at` - Index of first result (for pagination)
-    /// * `max_results` - Maximum number of results to return
-    ///
-    /// # Example
-    /// ```rust,no_run
-    /// use threatflux_atlassian_sdk::AtlassianClient;
-    ///
-    /// # tokio_test::block_on(async {
-    /// # let client = AtlassianClient::from_env().unwrap();
-    /// let results = client.search_issues(
-    ///     "project = TEST AND status = 'To Do'",
-    ///     0,
-    ///     50
-    /// ).await.unwrap();
-    ///
-    /// for issue in results.issues {
-    ///     println!("{}: {}", issue.key, issue.fields.summary);
-    /// }
-    /// # });
-    /// ```
-    pub async fn search_issues(
-        &self,
-        jql: &str,
-        start_at: u32,
-        max_results: u32,
-    ) -> Result<IssueSearchResult> {
-        // The query is not this crate's text. A dedupe query carries the caller's
-        // label scheme, and a `summary ~` term carries whatever the event that
-        // produced it did, so the whole of it is exactly what must not land in an
-        // `info` log that a workflow publishes.
-        info!("Searching issues with a {}-character JQL query", jql.len());
-        debug!("JQL query: {}", preview(jql));
-
-        let mut params = HashMap::new();
-        params.insert("jql".to_string(), jql.to_string());
-        params.insert("startAt".to_string(), start_at.to_string());
-        params.insert("maxResults".to_string(), max_results.to_string());
-
-        let response = self
-            .transport
-            .send(
-                TransportRequest::new(
-                    Method::GET,
-                    &["rest", "api", "2", "search"],
-                    Idempotency::Safe,
-                )
-                .query(&params),
-            )
-            .await?;
-
-        let search_result: IssueSearchResult = response.json().await?;
-        info!(
-            "Found {} issues (showing {} from index {})",
-            search_result.total,
-            search_result.issues.len(),
-            search_result.start_at
-        );
-
-        Ok(search_result)
-    }
-
     /// Get current user information
     ///
     /// # Example
@@ -986,47 +917,6 @@ impl AtlassianClient {
         debug!("Current user: {:?}", user.display_name);
 
         Ok(user)
-    }
-
-    /// Get projects through Jira's legacy non-paginated project route.
-    ///
-    /// # Upstream deprecation
-    ///
-    /// This compatibility helper calls deprecated `GET /rest/api/2/project`.
-    /// Atlassian directs new implementations to paginated
-    /// `GET /rest/api/2/project/search`, which
-    /// [`crate::search::ProjectSearchPage`] models.
-    /// See the
-    /// [project endpoint deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
-    ///
-    /// # Example
-    /// ```rust,no_run
-    /// use threatflux_atlassian_sdk::AtlassianClient;
-    ///
-    /// # tokio_test::block_on(async {
-    /// # let client = AtlassianClient::from_env().unwrap();
-    /// let projects = client.get_projects().await.unwrap();
-    /// for project in projects {
-    ///     println!("Project: {} ({})", project.name, project.key);
-    /// }
-    /// # });
-    /// ```
-    pub async fn get_projects(&self) -> Result<Vec<Project>> {
-        info!("Getting accessible projects");
-
-        let response = self
-            .transport
-            .send(TransportRequest::new(
-                Method::GET,
-                &["rest", "api", "2", "project"],
-                Idempotency::Safe,
-            ))
-            .await?;
-
-        let projects: Vec<Project> = response.json().await?;
-        info!("Retrieved {} projects", projects.len());
-
-        Ok(projects)
     }
 
     /// Get project by key or ID
@@ -1306,42 +1196,6 @@ impl AtlassianClient {
         }
     }
 
-    /// Get issues for a project through Jira's legacy GET search route.
-    ///
-    /// This compatibility helper delegates to [`Self::search_issues`] and therefore
-    /// calls the upstream-deprecated `GET /rest/api/2/search` endpoint. Use an
-    /// implementation of enhanced search at `/rest/api/2/search/jql` for new work.
-    ///
-    /// # Arguments
-    /// * `project_key` - Project key (e.g., "PROJ"), quoted and escaped into the
-    ///   generated query by [`crate::jql`]
-    /// * `limit` - Maximum number of results
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AtlassianError::Validation`] when `project_key` contains U+0000,
-    /// which JQL cannot represent.
-    ///
-    /// # Example
-    /// ```rust,no_run
-    /// use threatflux_atlassian_sdk::AtlassianClient;
-    ///
-    /// # tokio_test::block_on(async {
-    /// # let client = AtlassianClient::from_env().unwrap();
-    /// let issues = client.get_project_issues("TEST", 50).await.unwrap();
-    /// println!("Found {} issues in project TEST", issues.len());
-    /// # });
-    /// ```
-    pub async fn get_project_issues(
-        &self,
-        project_key: &str,
-        limit: u32,
-    ) -> Result<Vec<JiraIssue>> {
-        let jql = JqlBuilder::new().eq("project", project_key)?.build()?;
-        let search_result = self.search_issues(&jql, 0, limit).await?;
-        Ok(search_result.issues)
-    }
-
     /// Test connectivity and authentication
     ///
     /// # Example
@@ -1429,7 +1283,9 @@ mod tests {
     use std::time::Duration;
     use threatflux_atlassian_testkit::logs;
     use threatflux_atlassian_testkit::redaction::SecretScanner;
-    use wiremock::matchers::{body_json, body_string_contains, header, method, path, query_param};
+    use wiremock::matchers::{
+        body_json, body_partial_json, body_string_contains, header, method, path,
+    };
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn create_test_config() -> AtlassianConfig {
@@ -1707,14 +1563,12 @@ mod tests {
     }
 
     async fn mount_empty_search(server: &MockServer, expected_jql: &str) {
-        Mock::given(method("GET"))
-            .and(path("/rest/api/2/search"))
-            .and(query_param("jql", expected_jql))
+        Mock::given(method("POST"))
+            .and(path("/rest/api/2/search/jql"))
+            .and(body_partial_json(json!({ "jql": expected_jql })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "total": 0,
-                "startAt": 0,
-                "maxResults": 50,
                 "issues": [],
+                "isLast": true,
             })))
             .expect(1)
             .mount(server)

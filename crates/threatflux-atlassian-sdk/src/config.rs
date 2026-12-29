@@ -575,6 +575,20 @@ impl AtlassianConfig {
         self
     }
 
+    /// Whether the base URL names a Data Center deployment rather than Jira Cloud.
+    ///
+    /// The two serve different search and project-listing routes. A host counts as
+    /// Data Center when an operator admitted it with [`HostPolicy::Allowlist`] and
+    /// it is not one of [`HostPolicy::ATLASSIAN_CLOUD_SUFFIXES`]: listing a Cloud
+    /// tenant explicitly does not make it a Data Center.
+    pub(crate) fn is_data_center(&self) -> bool {
+        matches!(self.host_policy, HostPolicy::Allowlist(_))
+            && !self
+                .base_url
+                .host()
+                .is_some_and(|host| HostPolicy::AtlassianCloud.permits_host(&host, false))
+    }
+
     /// Validate the configuration
     pub fn validate(&self) -> Result<()> {
         if self.username.is_empty() {
@@ -1287,6 +1301,23 @@ mod tests {
     // reports as a leak.
     #[cfg(not(feature = "encrypted-env"))]
     const NOT_A_REAL_CIPHERTEXT: &str = "not-a-real-ciphertext";
+
+    #[test]
+    fn only_an_allowlisted_host_outside_atlassian_cloud_is_a_data_center() {
+        let config = |url: &str, policy: HostPolicy| {
+            AtlassianConfig::new(url.to_string(), "user".to_string(), "token")
+                .expect("parses")
+                .with_host_policy(policy)
+        };
+        let allow = |host: &str| HostPolicy::Allowlist(vec![host.to_string()]);
+
+        assert!(
+            config("https://jira.example.com/jira", allow("jira.example.com")).is_data_center()
+        );
+        assert!(!config("https://co.atlassian.net", allow("co.atlassian.net")).is_data_center());
+        assert!(!config("https://co.atlassian.net", HostPolicy::AtlassianCloud).is_data_center());
+        assert!(!config("http://127.0.0.1:1", HostPolicy::Loopback).is_data_center());
+    }
 
     #[test]
     fn test_config_creation() {
