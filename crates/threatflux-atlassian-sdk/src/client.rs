@@ -205,6 +205,9 @@ impl Transport {
         let mut client_builder = ClientBuilder::new()
             .timeout(config.timeout)
             .user_agent(&config.user_agent)
+            // Following a redirect would name the first address, query included, to
+            // whichever host comes next.
+            .referer(false)
             .no_proxy();
 
         // Certificate verification is a property of a TLS handshake, so relaxing

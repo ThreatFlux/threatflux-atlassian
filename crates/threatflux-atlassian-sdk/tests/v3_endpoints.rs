@@ -1264,10 +1264,19 @@ async fn a_download_follows_a_redirect_without_the_credential() {
         .await;
 
     let content = client_for(&mock).v3().download_attachment("1").await;
+    let request = ApiRequest::get(["rest", "api", "3", "attachment", "content", "1"])
+        .with_query("token", "sentinel");
+    let raw = client_for(&mock).request(&request).await;
 
     assert_eq!(content.expect("the file"), b"data");
-    let followed = elsewhere.journal().await.remove(0);
-    assert!(!followed.headers.contains_key("authorization"));
+    assert_eq!(raw.expect("the file").bytes(), b"data");
+    let followed = elsewhere.journal().await;
+    assert_eq!(followed.len(), 2);
+    for request in followed {
+        assert!(!request.headers.contains_key("authorization"));
+        assert!(!request.headers.contains_key("referer"));
+        assert!(!format!("{request:?}").contains("sentinel"));
+    }
 }
 
 /// Every one of these is asked for its next page and answers with a page that leads

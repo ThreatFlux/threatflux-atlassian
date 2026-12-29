@@ -265,6 +265,37 @@ impl AccessToken {
     }
 }
 
+/// What one sign-in obtained, and which sign-in it was.
+#[derive(Debug, Clone, Default)]
+struct Session {
+    /// Goes up with every sign-in and sign-out, and stays through a renewal.
+    number: u64,
+    /// The token, or none before a sign-in and after a sign-out.
+    token: Option<AccessToken>,
+}
+
+impl Session {
+    /// This session, if it is still the one that `number` names.
+    ///
+    /// A token exchange takes a while. A sign-out or another sign-in that happens
+    /// meanwhile stands, and what the exchange obtained must not outlive it.
+    fn in_force(&mut self, number: u64) -> Result<&mut Self> {
+        if self.number == number {
+            Ok(self)
+        } else {
+            Err(AtlassianError::auth(
+                "The session was superseded by a sign-out or another sign-in, so the token obtained for it was discarded",
+            ))
+        }
+    }
+
+    /// Ends this session and starts the next one with `token`.
+    fn replace(&mut self, token: Option<AccessToken>) {
+        self.number += 1;
+        self.token = token;
+    }
+}
+
 /// Runs the OAuth 2.0 authorization-code flow and holds the resulting token.
 #[derive(Debug)]
 pub struct AuthManager {
@@ -272,8 +303,8 @@ pub struct AuthManager {
     config: OAuthConfig,
     /// HTTP client for token requests
     client: reqwest::Client,
-    /// Current access token
-    token: Arc<RwLock<Option<AccessToken>>>,
+    /// The sign-in in force
+    session: Arc<RwLock<Session>>,
     /// Held from reading a refresh token until its successor is stored
     renewal: Mutex<()>,
     /// How much of a failing token-endpoint response may reach an error
@@ -296,12 +327,12 @@ impl AuthManager {
                 );
                 reqwest::Client::new()
             });
-        let token = Arc::new(RwLock::new(None));
+        let session = Arc::new(RwLock::new(Session::default()));
 
         Self {
             config,
             client,
-            token,
+            session,
             renewal: Mutex::new(()),
             diagnostics: DiagnosticsPolicy::default(),
         }
@@ -323,7 +354,10 @@ impl AuthManager {
     /// Any token the manager already held is replaced.
     #[must_use]
     pub fn with_token(mut self, token: AccessToken) -> Self {
-        self.token = Arc::new(RwLock::new(Some(token)));
+        self.session = Arc::new(RwLock::new(Session {
+            number: 0,
+            token: Some(token),
+        }));
         self
     }
 
@@ -434,6 +468,12 @@ impl AuthManager {
     }
 
     /// Exchange authorization code for access token
+    ///
+    /// # Errors
+    ///
+    /// [`AtlassianError::Authentication`] if the callback does not match the sign-in, if
+    /// Atlassian refuses the code, or if [`clear_token`](Self::clear_token) or another
+    /// sign-in overtook this one. Otherwise whatever the transport returns.
     pub async fn exchange_code_for_token(
         &self,
         auth_response: AuthorizationResponse,
@@ -470,6 +510,7 @@ impl AuthManager {
             .as_ref()
             .ok_or_else(|| AtlassianError::auth("Code verifier not found"))?;
 
+        let started = self.session.read().await.number;
         let request = TokenRequest {
             grant_type: "authorization_code",
             client_id: &self.config.client_id,
@@ -484,11 +525,11 @@ impl AuthManager {
             .await?
             .into_access_token(OAuthTimestamp::now(), None)?;
 
-        // Store the token
-        {
-            let mut token_guard = self.token.write().await;
-            *token_guard = Some(access_token.clone());
-        }
+        self.session
+            .write()
+            .await
+            .in_force(started)?
+            .replace(Some(access_token.clone()));
 
         info!("Successfully obtained access token");
         Ok(access_token)
@@ -496,8 +537,7 @@ impl AuthManager {
 
     /// Get current access token
     pub async fn get_access_token(&self) -> Option<AccessToken> {
-        let token_guard = self.token.read().await;
-        token_guard.clone()
+        self.session.read().await.token.clone()
     }
 
     /// Check if current token is valid and not expired
@@ -583,6 +623,13 @@ impl AuthManager {
     ///
     /// Calls that overlap share one renewal: a call that waited for another returns the
     /// token that one obtained, because the refresh token it meant to use is spent.
+    ///
+    /// # Errors
+    ///
+    /// [`AtlassianError::Authentication`] if there is no token to refresh, if Atlassian
+    /// refuses it, or if [`clear_token`](Self::clear_token) or a new sign-in ended the
+    /// session meanwhile. The renewed token is discarded then, so that it cannot be
+    /// saved after a sign-out. Otherwise whatever the transport returns.
     pub async fn refresh_token(&self) -> Result<AccessToken> {
         Self::check_token_endpoint(&self.config.token_endpoint)?;
         self.refresh_at(&self.config.token_endpoint).await
@@ -593,10 +640,15 @@ impl AuthManager {
         info!("Refreshing access token");
 
         let missing = || AtlassianError::auth("No current token to refresh");
-        let seen = self.get_access_token().await.ok_or_else(missing)?;
+        let seen = self.session.read().await.clone();
+        let seen_token = seen.token.ok_or_else(missing)?;
         let _renewal = self.renewal.lock().await;
-        let current_token = self.get_access_token().await.ok_or_else(missing)?;
-        if !current_token.is_same_as(&seen) {
+        let current_token = {
+            let mut session = self.session.write().await;
+            session.in_force(seen.number)?.token.clone()
+        };
+        let current_token = current_token.ok_or_else(missing)?;
+        if !current_token.is_same_as(&seen_token) {
             debug!("Another call renewed the access token meanwhile");
             return Ok(current_token);
         }
@@ -620,16 +672,7 @@ impl AuthManager {
         let access_token =
             response.into_access_token(OAuthTimestamp::now(), Some(refresh_token))?;
 
-        // A sign-out or a new sign-in during the exchange stands.
-        {
-            let mut token_guard = self.token.write().await;
-            if token_guard
-                .as_ref()
-                .is_some_and(|held| held.is_same_as(&seen))
-            {
-                *token_guard = Some(access_token.clone());
-            }
-        }
+        self.session.write().await.in_force(seen.number)?.token = Some(access_token.clone());
 
         info!("Successfully refreshed access token");
         Ok(access_token)
@@ -659,7 +702,7 @@ impl AuthManager {
 
     /// Clear stored token
     pub async fn clear_token(&self) {
-        *self.token.write().await = None;
+        self.session.write().await.replace(None);
         info!("Cleared stored access token");
     }
 }
@@ -920,12 +963,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sign_out_during_a_refresh_stands() {
+    async fn a_refresh_that_a_sign_out_or_a_sign_in_overtakes_is_discarded() {
+        let superseded = |outcome: Result<AccessToken>| {
+            let error = outcome.expect_err("the session ended").to_string();
+            assert!(error.contains("superseded"), "{error}");
+        };
+
+        // One refresh is at the server and another waits for it.
+        let (manager, mock, endpoint) = rotating().await;
+        let (sent, waiting, ()) = tokio::join!(
+            manager.refresh_at(&endpoint),
+            manager.refresh_at(&endpoint),
+            manager.clear_token()
+        );
+        superseded(sent);
+        superseded(waiting);
+        assert!(manager.get_access_token().await.is_none());
+        assert_eq!(mock.journal().await.len(), 1);
+
         let (manager, _mock, endpoint) = rotating().await;
+        let other: TokenResponse =
+            serde_json::from_value(serde_json::json!({"access_token": "other"})).unwrap();
+        let other = other.into_access_token(OAuthTimestamp::now(), None).ok();
+        let sign_in = async { manager.session.write().await.replace(other) };
+        let (sent, ()) = tokio::join!(manager.refresh_at(&endpoint), sign_in);
+        superseded(sent);
+        let held = manager.get_access_token().await.unwrap();
+        assert_eq!(held.access_token.expose_secret(), "other");
+    }
 
-        let (renewed, ()) = tokio::join!(manager.refresh_at(&endpoint), manager.clear_token());
+    #[tokio::test]
+    async fn a_sign_in_that_a_sign_out_overtakes_is_discarded() {
+        let (mut manager, _mock, endpoint) = rotating().await;
+        manager.generate_authorization_url().unwrap();
+        let callback = AuthorizationResponse {
+            code: SecretString::from("the-code"),
+            state: manager.config.state.clone(),
+        };
 
-        assert_eq!(renewed.unwrap().access_token.expose_secret(), "at-2");
+        let (signed_in, ()) = tokio::join!(
+            manager.exchange_at(&endpoint, callback),
+            manager.clear_token()
+        );
+
+        assert!(signed_in.unwrap_err().to_string().contains("superseded"));
         assert!(manager.get_access_token().await.is_none());
     }
 
@@ -1170,7 +1251,7 @@ mod tests {
             (Some(OAuthTimestamp::MIN), false),
             (Some(OAuthTimestamp::MAX), true),
         ] {
-            *manager.token.write().await = Some(AccessToken {
+            manager.session.write().await.token = Some(AccessToken {
                 access_token: SecretString::new("test-token"),
                 token_type: "Bearer".to_owned(),
                 expires_at,
