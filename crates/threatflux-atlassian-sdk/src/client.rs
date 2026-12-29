@@ -11,6 +11,7 @@ use crate::error::{
 };
 use crate::retry::read_retry_delay;
 use crate::secret::{zeroize_string, SecretString};
+use crate::service_management::ServiceManagement;
 use crate::types::{
     CreateIssueRequest, IssueTransition, IssueTransitionsResponse, JiraField, JiraIssue, JiraUser,
     Project, UpdateIssueRequest,
@@ -607,6 +608,15 @@ impl AtlassianClient {
     #[must_use]
     pub const fn confluence(&self) -> Confluence<'_> {
         Confluence::new(&self.transport)
+    }
+
+    /// The Jira Service Management endpoints: customer requests, request types,
+    /// queues and organizations.
+    ///
+    /// See [`crate::service_management`].
+    #[must_use]
+    pub const fn service_management(&self) -> ServiceManagement<'_> {
+        ServiceManagement::new(&self.transport)
     }
 
     /// Get issue by key or ID

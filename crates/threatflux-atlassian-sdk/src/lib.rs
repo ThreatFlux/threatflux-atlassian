@@ -110,6 +110,7 @@ mod rest;
 mod retry;
 pub mod search;
 pub mod secret;
+pub mod service_management;
 pub mod types;
 mod upload;
 pub mod v3;
