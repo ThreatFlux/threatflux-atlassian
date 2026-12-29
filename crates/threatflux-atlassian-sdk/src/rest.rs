@@ -11,9 +11,56 @@ use tracing::error;
 
 use crate::adf::RichText;
 use crate::client::{Transport, TransportRequest};
-use crate::error::Result;
+use crate::error::{AtlassianError, Result};
+
+/// A page that can tell whether the server answered the page it was asked for.
+///
+/// Atlassian has had lists that hand the same cursor out again or ignore the
+/// offset (CONFCLOUD-81834 is one). A caller that loops over such a list would
+/// never finish, and would collect the same items over and over.
+pub trait Page {
+    /// Whether this page leads back to the request it answers. `sent` gives the value
+    /// of a query parameter of that request.
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool;
+}
+
+/// Whether a page that holds items starts before the offset that was asked for.
+pub fn starts_too_early(start: Option<u64>, items: usize, sent: Option<String>) -> bool {
+    let asked = sent.and_then(|sent| sent.parse::<u64>().ok());
+    items > 0 && start.zip(asked).is_some_and(|(start, asked)| start < asked)
+}
+
+impl<T> Page for OffsetPage<T> {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        starts_too_early(self.start_at, self.values.len(), sent("startAt"))
+    }
+}
 
 impl Transport {
+    /// Sends a read of one page, and refuses a page that does not lead onwards.
+    pub(crate) async fn fetch_page<T: DeserializeOwned + Page>(
+        &self,
+        request: TransportRequest<'_>,
+    ) -> Result<T> {
+        let sent: Vec<(String, String)> = request
+            .query_pairs()
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        let page: T = self.fetch(request).await?;
+        let value_of = |name: &str| {
+            sent.iter()
+                .find(|(sent, _)| sent == name)
+                .map(|(_, value)| value.clone())
+        };
+        if page.is_stuck(&value_of) {
+            return Err(AtlassianError::jira_api(
+                "the list did not advance to the page it was asked for, so reading on would repeat it",
+                None,
+            ));
+        }
+        Ok(page)
+    }
+
     /// Sends a read and parses what it answered with.
     pub(crate) async fn fetch<T: DeserializeOwned>(
         &self,

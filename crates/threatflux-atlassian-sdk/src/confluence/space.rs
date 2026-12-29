@@ -4,7 +4,7 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use super::model::{
-    AvailableSpacePermission, ClassificationLevel, CursorPage, Label, LongTaskRef,
+    AvailableSpacePermission, ChangedSpace, ClassificationLevel, CursorPage, Label, LongTaskRef,
     PermittedOperations, RoleAssignment, Space, SpacePermission, SpaceProperty, SpaceRole,
     SpaceRoleMode, SpaceRoleTask,
 };
@@ -40,7 +40,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "spaces"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -88,7 +90,11 @@ impl Confluence<'_> {
     /// # Errors
     ///
     /// Whatever the transport returns.
-    pub async fn update_space(&self, space_key: &str, change: &UpdateSpace) -> Result<Space> {
+    pub async fn update_space(
+        &self,
+        space_key: &str,
+        change: &UpdateSpace,
+    ) -> Result<ChangedSpace> {
         let body = space_change(change)?;
         let segments = ["wiki", "rest", "api", "space", space_key];
         self.transport
@@ -129,7 +135,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "spaces", space_id, "labels"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -147,7 +155,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "spaces", space_id, "content", "labels"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -182,7 +192,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "spaces", space_id, "permissions"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -199,7 +211,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "space-permissions"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -217,7 +231,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "spaces", space_id, "properties"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -357,7 +373,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "space-roles"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -447,7 +465,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "spaces", space_id, "role-assignments"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

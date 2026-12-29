@@ -1536,7 +1536,9 @@ impl JiraV3<'_> {
         let query = options.pairs();
         let segments = ["rest", "api", "3", "project", "search"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -1651,7 +1653,9 @@ impl JiraV3<'_> {
         let query = options.pairs();
         let segments = ["rest", "api", "3", "project", project, "version"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -1815,7 +1819,9 @@ impl JiraV3<'_> {
         let query = options.pairs();
         let segments = ["rest", "api", "3", "project", project, "component"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -1917,7 +1923,9 @@ impl JiraV3<'_> {
         let query = options.pairs();
         let segments = ["rest", "api", "3", "field", "search"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -1962,7 +1970,9 @@ impl JiraV3<'_> {
         let query = [("startAt", start_at.to_string())];
         let segments = ["rest", "api", "3", "priority", "search"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -1975,7 +1985,9 @@ impl JiraV3<'_> {
         let query = [("startAt", start_at.to_string())];
         let segments = ["rest", "api", "3", "label"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -2082,7 +2094,9 @@ impl JiraV3<'_> {
         let query = options.pairs();
         let segments = ["rest", "api", "3", "filter", "search"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::adf::AdfDocument;
 use crate::error::Result;
 use crate::link::cursor_in_link;
-use crate::rest::{id_as_text, next_offset, null_as_default};
+use crate::rest::{id_as_text, next_offset, null_as_default, starts_too_early};
 
 /// Reads an id that can be missing, and that v1 replies write as a number.
 fn optional_id<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
@@ -47,9 +47,19 @@ impl<T> CursorPage<T> {
     /// A page can hold fewer items than were asked for, or none, and still have a
     /// next one. Confluence leaves the link out at the end of the list, so the link
     /// decides and not the number of items.
+    ///
+    /// A page whose link leads back to the cursor it was asked with never gets here:
+    /// the call that reads it fails, so a loop over this ends.
     #[must_use]
     pub fn next_cursor(&self) -> Option<String> {
         cursor_in_link(self.links.as_ref()?.next.as_deref()?)
+    }
+}
+
+impl<T> crate::rest::Page for CursorPage<T> {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        let next = self.next_cursor();
+        next.is_some() && next == sent("cursor")
     }
 }
 
@@ -89,6 +99,14 @@ impl<T> ResultPage<T> {
     #[must_use]
     pub fn next_start(&self) -> Option<u64> {
         next_offset(self.start, self.results.len(), self.total_size, None)
+    }
+}
+
+impl<T> crate::rest::Page for ResultPage<T> {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        let next = self.next_cursor();
+        (next.is_some() && next == sent("cursor"))
+            || starts_too_early(self.start, self.results.len(), sent("start"))
     }
 }
 
@@ -1064,6 +1082,30 @@ pub struct Space {
     pub other: BTreeMap<String, Value>,
 }
 
+/// A space as the first API answers with it when it is changed.
+///
+/// Read it with [`get_space`](super::Confluence::get_space) for the rest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ChangedSpace {
+    /// Space id.
+    #[serde(deserialize_with = "id_as_text")]
+    pub id: String,
+    /// Space key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Space name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `current` or `archived`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Members this crate does not model, kept as Atlassian sent them.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, Value>,
+}
+
 /// The description of a space.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1248,13 +1290,29 @@ pub struct SpaceRoleMode {
     pub other: BTreeMap<String, Value>,
 }
 
+/// Who a space role is assigned to, as Confluence reports it.
+///
+/// Both members can be missing. Name a principal in a request with [`Principal`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct AssignedPrincipal {
+    /// `USER`, `GROUP` or `ACCESS_CLASS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_type: Option<String>,
+    /// The account id of a user, or the id of a group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<String>,
+}
+
 /// A role that someone has in a space.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct RoleAssignment {
     /// Who has it.
-    pub principal: Principal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<AssignedPrincipal>,
     /// Id of the role.
     #[serde(
         default,

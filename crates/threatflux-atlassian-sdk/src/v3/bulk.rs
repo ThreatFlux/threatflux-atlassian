@@ -533,7 +533,9 @@ impl JiraV3<'_> {
         let query = [("startAt", start_at.to_string())];
         let segments = ["rest", "api", "3", "webhook"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

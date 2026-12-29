@@ -110,7 +110,9 @@ impl Confluence<'_> {
         let query = [vec![("cql", cql.to_string())], options.pairs()].concat();
         let segments = ["wiki", "rest", "api", "search"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -131,7 +133,9 @@ impl Confluence<'_> {
         let query = [vec![("cql", cql.to_string())], options.pairs()].concat();
         let segments = ["wiki", "rest", "api", "search", "user"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -176,7 +180,7 @@ impl Confluence<'_> {
         let body = json!({ "accountIds": account_ids });
         let segments = ["wiki", "api", "v2", "users-bulk"];
         self.transport
-            .fetch(
+            .fetch_page(
                 TransportRequest::new(Method::POST, &segments, Idempotency::ReadOnly).json(&body),
             )
             .await
@@ -237,7 +241,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "tasks"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -376,7 +382,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "rest", "api", "longtask"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

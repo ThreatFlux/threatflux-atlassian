@@ -107,7 +107,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "attachments"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -134,7 +136,9 @@ impl Confluence<'_> {
             "attachments",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -152,7 +156,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "labels", label_id, "attachments"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -377,7 +383,9 @@ impl Confluence<'_> {
         let query = options.pairs();
         let segments = ["wiki", "api", "v2", "labels"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -404,7 +412,9 @@ impl Confluence<'_> {
             "labels",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -472,7 +482,9 @@ impl Confluence<'_> {
             "versions",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -577,7 +589,9 @@ impl Confluence<'_> {
             "properties",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -742,7 +756,9 @@ impl Confluence<'_> {
             "users",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -855,7 +871,9 @@ impl Confluence<'_> {
             "permissions",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::adf::{AdfDocument, RichText};
 use crate::error::{AtlassianError, Result};
 use crate::link::cursor_in_link;
-use crate::rest::{id_as_text, next_offset, null_as_default};
+use crate::rest::{id_as_text, next_offset, null_as_default, starts_too_early};
 
 /// The most service desks one [`RequestQuery`] can name.
 pub const MAX_SERVICE_DESKS_PER_QUERY: usize = 100;
@@ -63,6 +63,14 @@ impl<T> ServicePage<T> {
             return None;
         }
         cursor_in_link(self.links.as_ref()?.next.as_deref()?)
+    }
+}
+
+impl<T> crate::rest::Page for ServicePage<T> {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        let next = self.next_cursor();
+        (next.is_some() && next == sent("cursor"))
+            || starts_too_early(self.start, self.values.len(), sent("start"))
     }
 }
 

@@ -1798,7 +1798,12 @@ async fn spaces_are_changed_and_deleted() {
     assert_eq!(changed.id, "98");
     Call::new("PUT", "/wiki/rest/api/space/DOCS")
         .body(json!({"name": "Docs"}))
-        .reply(space())
+        // The first API writes these two as plain lists, where v2 nests them.
+        .reply(
+            json!({"id": 98, "key": "DOCS", "name": "Docs", "type": "global",
+                      "operations": [{"operation": "read", "targetType": "space"}],
+                      "permissions": [{"id": 1}]}),
+        )
         .check(|client| async move {
             client
                 .confluence()
@@ -2565,4 +2570,48 @@ async fn a_request_confluence_would_refuse_is_not_sent() {
     })
     .await;
     refused("no page id", async |c| c.delete_page("").await).await;
+}
+
+/// CONFCLOUD-81834: a list can hand out the cursor it was just asked with.
+#[tokio::test]
+async fn a_list_that_hands_the_same_cursor_out_again_is_an_error() {
+    let mock = JiraMock::start().await;
+    let page = json!({
+        "results": [{"id": "1", "title": "Again"}],
+        "_links": {"next": "/wiki/api/v2/pages?limit=1&cursor=SAME"}
+    });
+    mock.stub("GET", "/wiki/api/v2/pages", Step::json(200, &page))
+        .await;
+    let client = common::client_for(&mock);
+
+    let mut query = PageQuery::new().with_limit(1);
+    let first = client
+        .confluence()
+        .list_pages(&query)
+        .await
+        .expect("a page");
+    let cursor = first.next_cursor().expect("a cursor");
+    query = query.with_cursor(cursor);
+
+    let error = client.confluence().list_pages(&query).await;
+    let error = error.expect_err("the list is stuck");
+    assert!(error.to_string().contains("did not advance"), "{error}");
+}
+
+#[tokio::test]
+async fn a_role_assignment_without_a_complete_principal_is_still_read() {
+    let page = Call::new("GET", "/wiki/api/v2/spaces/98/role-assignments")
+        .reply(json!({"results": [
+            {"principal": null, "roleId": "1"},
+            {"principal": {"principalType": "ACCESS_CLASS"}, "roleId": "2"}
+        ]}))
+        .check(|client| async move {
+            client
+                .confluence()
+                .list_role_assignments("98", &RoleAssignmentQuery::new())
+                .await
+        })
+        .await;
+    assert_eq!(page.results[0].principal, None);
+    assert_eq!(page.results[1].role_id.as_deref(), Some("2"));
 }

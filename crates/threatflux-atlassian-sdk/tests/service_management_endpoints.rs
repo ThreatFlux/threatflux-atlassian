@@ -318,13 +318,12 @@ async fn customers_are_created_invited_and_revoked() {
     );
     assert_eq!(opt_in(&sent), None);
 
-    let (_, sent) = Call::new(
+    let ((), sent) = Call::new(
         "POST",
         "/rest/servicedeskapi/servicedesk/10/customer/invite",
     )
     .query(STRICT)
     .body(body)
-    .reply(user())
     .exchange(|client| async move {
         client
             .service_management()
@@ -601,7 +600,7 @@ async fn queues_are_listed_with_their_issues() {
     assert_eq!(queue.fields, ["issuetype", "issuekey", "summary"]);
 
     let issues = Call::new("GET", "/rest/servicedeskapi/servicedesk/1/queue/10/issue")
-        .query(&[("start", "50")])
+        .query(&[("start", "1")])
         .reply(page_of(&json!({
             "id": "10000", "key": "SD-1",
             "self": "https://your-domain.atlassian.net/rest/api/2/issue/10000",
@@ -610,7 +609,7 @@ async fn queues_are_listed_with_their_issues() {
         .check(|client| async move {
             client
                 .service_management()
-                .list_queue_issues("1", "10", &PageQuery::new().with_start(50))
+                .list_queue_issues("1", "10", &PageQuery::new().with_start(1))
                 .await
         })
         .await;
@@ -1153,12 +1152,12 @@ async fn attachments_are_listed_and_downloaded() {
         .await;
     assert_eq!(page.values[0].id(), Some("10000"));
     Call::new("GET", PATH)
-        .query(&[("start", "2"), ("limit", "1")])
+        .query(&[("start", "1"), ("limit", "1")])
         .reply(page_of(&attachment()))
         .check(|client| async move {
             client
                 .service_management()
-                .list_attachments("ITH-1", &PageQuery::new().with_start(2).with_limit(1))
+                .list_attachments("ITH-1", &PageQuery::new().with_start(1).with_limit(1))
                 .await
         })
         .await;
@@ -1567,4 +1566,27 @@ async fn the_knowledge_base_is_searched_by_cursor() {
         .await
         .unwrap();
     assert_eq!(body, b"<html></html>");
+}
+
+/// JSDCLOUD-9358: a list can ignore the offset and serve its first page again.
+#[tokio::test]
+async fn a_list_that_ignores_the_offset_is_an_error() {
+    let mock = JiraMock::start().await;
+    let first = json!({"start": 0, "limit": 1, "isLastPage": false, "values": [attachment()]});
+    mock.stub(
+        "GET",
+        "/rest/servicedeskapi/request/ITH-1/attachment",
+        Step::json(200, &first),
+    )
+    .await;
+    let client = common::client_for(&mock);
+    let desk = client.service_management();
+
+    let page = desk.list_attachments("ITH-1", &PageQuery::new()).await;
+    let start = page.expect("a page").next_start().expect("an offset");
+    let next = PageQuery::new().with_start(start);
+    let error = desk.list_attachments("ITH-1", &next).await;
+
+    let error = error.expect_err("the list is stuck");
+    assert!(error.to_string().contains("did not advance"), "{error}");
 }

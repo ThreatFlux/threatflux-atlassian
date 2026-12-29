@@ -1050,7 +1050,9 @@ impl JiraV3<'_> {
         ];
         let segments = ["rest", "api", "3", "issue", issue, "changelog"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

@@ -127,7 +127,9 @@ impl ServiceManagement<'_> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "request"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -201,7 +203,9 @@ impl ServiceManagement<'_> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "request", request, "comment"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -267,7 +271,9 @@ impl ServiceManagement<'_> {
         let query = whole_page(options);
         let segments = ["rest", "servicedeskapi", "request", request, "attachment"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -296,7 +302,7 @@ impl ServiceManagement<'_> {
             "attachment",
         ];
         self.transport
-            .fetch(
+            .fetch_page(
                 TransportRequest::new(Method::GET, &segments, Idempotency::Safe)
                     .pairs(&query)
                     .headers(experimental()),
@@ -393,7 +399,9 @@ impl ServiceManagement<'_> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "request", request, "participant"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -452,7 +460,9 @@ impl ServiceManagement<'_> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "request", request, "sla"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -487,7 +497,9 @@ impl ServiceManagement<'_> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "request", request, "status"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -505,7 +517,9 @@ impl ServiceManagement<'_> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "request", request, "transition"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -545,7 +559,9 @@ impl ServiceManagement<'_> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "request", request, "approval"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

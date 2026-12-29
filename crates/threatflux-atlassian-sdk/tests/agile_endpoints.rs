@@ -148,7 +148,7 @@ async fn a_board_describes_its_setup() {
 
     let projects = Call::new("GET", "/rest/agile/1.0/board/2/project")
         .query(&[("startAt", "10")])
-        .reply(json!({"maxResults": 10, "startAt": 0, "total": 1, "isLast": true,
+        .reply(json!({"maxResults": 10, "startAt": 10, "total": 11, "isLast": true,
                       "values": [{"id": "10000", "key": "EX", "name": "Example", "simplified": false}]}))
         .check(|client| async move {
             let query = OffsetQuery::new().with_start_at(10);

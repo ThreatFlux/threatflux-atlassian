@@ -159,7 +159,9 @@ impl<'a> ServiceManagement<'a> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "assets", "workspace"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -176,7 +178,9 @@ impl<'a> ServiceManagement<'a> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "servicedesk"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -216,7 +220,9 @@ impl<'a> ServiceManagement<'a> {
             "queue",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -269,7 +275,9 @@ impl<'a> ServiceManagement<'a> {
             "issue",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -288,7 +296,7 @@ impl<'a> ServiceManagement<'a> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "requesttype"];
         self.transport
-            .fetch(
+            .fetch_page(
                 TransportRequest::new(Method::GET, &segments, Idempotency::Safe)
                     .pairs(&query)
                     .headers(experimental()),
@@ -316,7 +324,9 @@ impl<'a> ServiceManagement<'a> {
             "requesttype",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -490,7 +500,9 @@ impl<'a> ServiceManagement<'a> {
             "requesttypegroup",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -638,7 +650,9 @@ impl<'a> ServiceManagement<'a> {
         let query = article_pairs(text, options);
         let segments = ["rest", "servicedeskapi", "knowledgebase", "article"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -666,7 +680,9 @@ impl<'a> ServiceManagement<'a> {
             "article",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

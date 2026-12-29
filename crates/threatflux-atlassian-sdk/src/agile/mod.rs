@@ -112,7 +112,9 @@ impl<'a> JiraSoftware<'a> {
         let query = options.pairs();
         let segments = ["rest", "agile", "1.0", "board"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -212,7 +214,9 @@ impl<'a> JiraSoftware<'a> {
             "project",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -238,7 +242,9 @@ impl<'a> JiraSoftware<'a> {
             "version",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -264,7 +270,9 @@ impl<'a> JiraSoftware<'a> {
             "quickfilter",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -282,7 +290,9 @@ impl<'a> JiraSoftware<'a> {
         let query = options.pairs();
         let segments = ["rest", "agile", "1.0", "board", board_id.as_str(), "epic"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -302,7 +312,9 @@ impl<'a> JiraSoftware<'a> {
         let query = options.pairs();
         let segments = ["rest", "agile", "1.0", "board", board_id.as_str(), "sprint"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

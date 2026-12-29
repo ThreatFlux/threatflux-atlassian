@@ -103,7 +103,7 @@ impl ServiceManagement<'_> {
             "customer",
         ];
         self.transport
-            .fetch(
+            .fetch_page(
                 TransportRequest::new(Method::GET, &segments, Idempotency::Safe)
                     .pairs(&query)
                     .headers(experimental()),
@@ -165,7 +165,8 @@ impl ServiceManagement<'_> {
     /// Creates a customer, adds them to a service desk and emails them an invitation.
     /// `POST /rest/servicedeskapi/servicedesk/{service_desk}/customer/invite`.
     ///
-    /// Experimental. An email address that is already in use is a 409.
+    /// Experimental. An email address that is already in use is a 409. Atlassian does
+    /// not document what the reply holds, so none of it is returned.
     ///
     /// # Errors
     ///
@@ -174,7 +175,7 @@ impl ServiceManagement<'_> {
         &self,
         service_desk: &str,
         customer: &CreateCustomer,
-    ) -> Result<ServiceUser> {
+    ) -> Result<()> {
         let query = STRICT_CONFLICT;
         let body = serde_json::to_value(customer)?;
         let segments = [
@@ -186,7 +187,7 @@ impl ServiceManagement<'_> {
             "invite",
         ];
         self.transport
-            .store(
+            .apply(
                 TransportRequest::new(Method::POST, &segments, Idempotency::UnsafeWrite)
                     .pairs(&query)
                     .json(&body)
@@ -208,7 +209,9 @@ impl ServiceManagement<'_> {
         let query = options.pairs();
         let segments = ["rest", "servicedeskapi", "organization"];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -283,7 +286,9 @@ impl ServiceManagement<'_> {
             "user",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 
@@ -467,7 +472,9 @@ impl ServiceManagement<'_> {
             "organization",
         ];
         self.transport
-            .fetch(TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query))
+            .fetch_page(
+                TransportRequest::new(Method::GET, &segments, Idempotency::Safe).pairs(&query),
+            )
             .await
     }
 

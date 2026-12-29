@@ -86,15 +86,15 @@ mod shared;
 mod space;
 
 pub use model::{
-    AccessCheck, Attachment, AvailableContentStates, AvailableSpacePermission, BlogPost, Body,
-    BodyValue, ClassificationLevel, Comment, CommentProperties, ConfluenceUser, ContentPermission,
-    ContentProperty, ContentState, ContentStateReport, Conversion, CursorPage, CustomContent,
-    Included, IncludedMeta, Label, LegacyContent, Like, LikeCount, Links, LongTask, LongTaskLinks,
-    LongTaskRef, MovedPage, Operation, Page, PermittedOperations, Principal, ProfilePicture,
-    RestoredVersion, RestrictionState, ResultPage, RoleAssignment, SearchResult, Space,
-    SpaceDescription, SpaceIcon, SpaceOperation, SpacePermission, SpacePrincipal, SpaceProperty,
-    SpaceRole, SpaceRoleMode, SpaceRoleTask, Task, TaskMessage, TreeEntry, TreeItem, Version,
-    VersionContent,
+    AccessCheck, AssignedPrincipal, Attachment, AvailableContentStates, AvailableSpacePermission,
+    BlogPost, Body, BodyValue, ChangedSpace, ClassificationLevel, Comment, CommentProperties,
+    ConfluenceUser, ContentPermission, ContentProperty, ContentState, ContentStateReport,
+    Conversion, CursorPage, CustomContent, Included, IncludedMeta, Label, LegacyContent, Like,
+    LikeCount, Links, LongTask, LongTaskLinks, LongTaskRef, MovedPage, Operation, Page,
+    PermittedOperations, Principal, ProfilePicture, RestoredVersion, RestrictionState, ResultPage,
+    RoleAssignment, SearchResult, Space, SpaceDescription, SpaceIcon, SpaceOperation,
+    SpacePermission, SpacePrincipal, SpaceProperty, SpaceRole, SpaceRoleMode, SpaceRoleTask, Task,
+    TaskMessage, TreeEntry, TreeItem, Version, VersionContent,
 };
 pub use platform::{MAX_CONTENT_TYPES, MAX_PAGES_PER_ARCHIVE, MAX_USERS_PER_LOOKUP};
 pub use query::{

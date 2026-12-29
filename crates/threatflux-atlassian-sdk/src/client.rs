@@ -150,6 +150,11 @@ impl<'a> TransportRequest<'a> {
         self
     }
 
+    /// The query parameters, in the order they were attached.
+    pub(crate) fn query_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.query.iter().copied()
+    }
+
     /// Attach request headers beyond the ones the transport sets itself.
     pub(crate) fn headers(mut self, headers: HeaderMap) -> Self {
         self.headers = headers;
