@@ -18,6 +18,8 @@ on:
       - ".github/workflows/docker.yml"
       - "scripts/container_publish_policy.py"
       - "scripts/test_container_publish_policy.py"
+      - "scripts/scan_image_platforms.py"
+      - "scripts/test_scan_image_platforms.py"
       - "Dockerfile"
       - "action.Dockerfile"
       - "action.yml"
@@ -246,60 +248,42 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull image
-        if: github.event_name != 'pull_request'
-        env:
-          IMAGE_NAME: ${{ needs.build.outputs.image_name }}
-          IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
-        run: docker pull "${REGISTRY}/${IMAGE_NAME}@${IMAGE_DIGEST}"
-
-      - name: Run Trivy scanner
-        id: trivy
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
           version: v0.76.2
-          image-ref: >-
-            ${{ github.event_name == 'pull_request' && format('{0}:scan', needs.build.outputs.image_name)
-            || format('{0}/{1}@{2}', env.REGISTRY, needs.build.outputs.image_name, needs.build.outputs.digest) }}
-          format: "sarif"
-          output: "trivy-results.sarif"
-          severity: "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
-          vuln-type: "os,library"
-          exit-code: "1"
-        # The report is checked and uploaded first; a later step fails the job.
-        continue-on-error: true
+          cache: true
 
-      - name: Validate Trivy report
-        run: |
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          report = json.loads(Path("trivy-results.sarif").read_text())
-          assert report.get("version") == "2.1.0", "expected SARIF 2.1.0"
-          assert report.get("runs"), "expected a completed Trivy analysis"
-          for run in report["runs"]:
-              assert run["tool"]["driver"]["name"], "missing scanner identity"
-          PY
+      # The signature and the promoted tags cover the whole multi-platform index,
+      # so every platform must pass. Reports are written before the result, and
+      # the uploads below run even when this step fails.
+      - name: Scan every platform
+        env:
+          IMAGE: ${{ github.event_name == 'pull_request' && format('{0}:scan', needs.build.outputs.image_name) || format('{0}/{1}@{2}', env.REGISTRY, needs.build.outputs.image_name, needs.build.outputs.digest) }}
+          PLATFORMS: ${{ needs.build.outputs.platforms }}
+          SOURCE: ${{ github.event_name == 'pull_request' && 'docker' || 'remote' }}
+        run: >-
+          python3 scripts/scan_image_platforms.py --source "${SOURCE}"
+          --platforms "${PLATFORMS}" "${IMAGE}"
 
       - name: Upload Trivy results
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          sarif_file: "trivy-results.sarif"
-        if: always() && hashFiles('trivy-results.sarif') != ''
+          sarif_file: trivy-amd64.sarif
+        if: always() && hashFiles('trivy-amd64.sarif') != ''
 
-      - name: Require clean vulnerability scan
-        if: steps.trivy.outcome != 'success'
-        run: |
-          echo "::error::The image scan failed or found a vulnerability. See the Trivy scanner step."
-          exit 1
+      - name: Upload Trivy results (arm64)
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-arm64.sarif
+          category: .github/workflows/docker.yml:scan-arm64
+        if: always() && hashFiles('trivy-arm64.sarif') != ''
 
       # Every platform the build produced is smoke-tested: pull requests and
       # branch builds are amd64 only, version tags also publish arm64, which
       # runs here under QEMU. Published images are pulled by their per-platform
       # manifest digest, so the platform under test is unambiguous whichever
-      # image store the runner's Docker uses. This runs after the Trivy scan so
-      # its pulls cannot change the image Trivy reads.
+      # image store the runner's Docker uses.
       - name: Set up QEMU
         if: contains(needs.build.outputs.platforms, 'linux/arm64')
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
