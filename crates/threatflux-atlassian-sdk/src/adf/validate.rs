@@ -7,9 +7,11 @@
 
 use std::fmt::Write as _;
 
+use super::nesting::{Container, BLOCKQUOTE, DOC, LIST_ITEM};
 use super::node::{
     AdfBlock, AdfDocument, AdfExtraKeys, AdfInline, AdfListItem, AdfMark, ADF_VERSION,
 };
+use super::rules;
 use crate::error::AtlassianError;
 
 /// Deepest block nesting [`AdfDocument::validate`] accepts.
@@ -29,16 +31,16 @@ const MAX_HEADING_LEVEL: u8 = 6;
 const DOC_OWN_KEYS: &[&str] = &["type", "version", "content"];
 
 /// Keys a node with children but no modelled `attrs` writes for itself.
-const CONTENT_OWN_KEYS: &[&str] = &["type", "content"];
+pub(super) const CONTENT_OWN_KEYS: &[&str] = &["type", "content"];
 
 /// Keys a node with both children and modelled `attrs` writes for itself.
-const ATTRS_AND_CONTENT_OWN_KEYS: &[&str] = &["type", "attrs", "content"];
+pub(super) const ATTRS_AND_CONTENT_OWN_KEYS: &[&str] = &["type", "attrs", "content"];
 
 /// Keys a `text` node writes for itself.
 const TEXT_OWN_KEYS: &[&str] = &["type", "text", "marks"];
 
-/// Keys a `link` mark writes for itself.
-const LINK_OWN_KEYS: &[&str] = &["type", "attrs"];
+/// Keys a node or mark with modelled `attrs` and no children writes for itself.
+pub(super) const ATTRS_OWN_KEYS: &[&str] = &["type", "attrs"];
 
 /// Attributes a `heading`'s `attrs` object writes for itself.
 const HEADING_ATTRS_OWN_KEYS: &[&str] = &["level"];
@@ -125,6 +127,42 @@ pub enum AdfValidationError {
         path: String,
     },
 
+    /// A mark sat on the same run as a `code` mark, which ADF allows for `link`
+    /// only.
+    #[error("ADF {mark} mark at {path} cannot be combined with a code mark")]
+    DisallowedMarkCombination {
+        /// The mark that cannot sit beside `code`.
+        mark: &'static str,
+        /// Location of that mark within the document.
+        path: String,
+    },
+
+    /// An attribute ADF requires was absent, or present and blank.
+    #[error("ADF {node} at {path} needs a `{attribute}` attribute")]
+    MissingAttribute {
+        /// The node or mark type that lacks it.
+        node: &'static str,
+        /// Name of the attribute, as ADF spells it.
+        attribute: &'static str,
+        /// Location of the node within the document.
+        path: String,
+    },
+
+    /// An attribute held a value ADF does not accept.
+    ///
+    /// The value itself is left out, because it came from the caller.
+    #[error("ADF {node} at {path} has an invalid `{attribute}` attribute, expected {expected}")]
+    InvalidAttribute {
+        /// The node or mark type that carries it.
+        node: &'static str,
+        /// Name of the attribute, as ADF spells it.
+        attribute: &'static str,
+        /// What would have been accepted.
+        expected: &'static str,
+        /// Location of the node within the document.
+        path: String,
+    },
+
     /// A `link` mark had a blank `href`.
     #[error("ADF link mark at {path} has an empty href")]
     EmptyLinkHref {
@@ -183,12 +221,35 @@ impl AdfDocument {
     /// | `version` other than [`ADF_VERSION`] | [`UnsupportedVersion`](AdfValidationError::UnsupportedVersion) |
     /// | an empty `text` node | [`EmptyText`](AdfValidationError::EmptyText) |
     /// | a `heading` level outside 1..=6 | [`InvalidHeadingLevel`](AdfValidationError::InvalidHeadingLevel) |
-    /// | a `bulletList`/`orderedList` with no items, or a `listItem` with no content | [`EmptyContent`](AdfValidationError::EmptyContent) |
-    /// | a `hardBreak` or a non-`text` node inside a `codeBlock`, or a `blockquote` inside a `blockquote` | [`DisallowedChild`](AdfValidationError::DisallowedChild) |
+    /// | a node ADF requires to have children with none: a list or list item, a `blockquote`, a `table` or one of its cells, a `panel`, an `expand` or `nestedExpand`, a `mediaSingle` or `mediaGroup` | [`EmptyContent`](AdfValidationError::EmptyContent) |
+    /// | a block somewhere ADF does not allow it, per the table below | [`DisallowedChild`](AdfValidationError::DisallowedChild) |
+    /// | anything but a `text` node inside a `codeBlock` | [`DisallowedChild`](AdfValidationError::DisallowedChild) |
+    /// | anything but one `media` and then at most one `caption` inside a `mediaSingle` | [`DisallowedChild`](AdfValidationError::DisallowedChild) |
     /// | a marked `text` node inside a `codeBlock` | [`DisallowedMark`](AdfValidationError::DisallowedMark) |
+    /// | a `code` mark on the same run as anything but a `link` | [`DisallowedMarkCombination`](AdfValidationError::DisallowedMarkCombination) |
     /// | a `link` mark whose `href` is blank | [`EmptyLinkHref`](AdfValidationError::EmptyLinkHref) |
+    /// | a `mention` with no account id, an `emoji` with no name, a `status` with no text, a card with nothing to point at, a `media` with no reference | [`MissingAttribute`](AdfValidationError::MissingAttribute) |
+    /// | a `textColor`, `backgroundColor` or custom `status` colour that is not `#rrggbb` | [`InvalidAttribute`](AdfValidationError::InvalidAttribute) |
+    /// | a `colspan` or `rowspan` of zero, a negative width or height, a `mediaSingle` wider than 100 percent, a `date` that is not whole milliseconds, a card or `media` that points at two things | [`InvalidAttribute`](AdfValidationError::InvalidAttribute) |
     /// | an [`AdfExtraKeys`] map holding a key its node writes for itself | [`ReservedExtraKey`](AdfValidationError::ReservedExtraKey) |
     /// | block nesting past [`MAX_NESTING_DEPTH`] | [`TooDeep`](AdfValidationError::TooDeep) |
+    ///
+    /// # Which block may sit where
+    ///
+    /// Taken from Atlassian's published schema. Jira answers a document that
+    /// breaks one of these with a 400 that does not say which node was wrong.
+    ///
+    /// | Inside | Not allowed |
+    /// |---|---|
+    /// | the document | `nestedExpand` |
+    /// | a table cell | `table`, `expand` |
+    /// | a `panel` | `table`, `panel`, `blockquote`, `expand`, `nestedExpand` |
+    /// | an `expand` | `expand` |
+    /// | a `nestedExpand` | `table`, `blockCard`, `expand`, `nestedExpand` |
+    /// | a `listItem` | everything but `paragraph`, `bulletList`, `orderedList`, `taskList`, `codeBlock`, `mediaSingle` |
+    /// | a `blockquote` | everything but `paragraph`, `bulletList`, `orderedList`, `codeBlock`, `mediaSingle`, `mediaGroup` |
+    ///
+    /// # What is not checked
     ///
     /// Deliberately **not** checked, each because the check belongs somewhere
     /// else or would be wrong here:
@@ -211,6 +272,10 @@ impl AdfDocument {
     ///   to be a `paragraph`, `codeBlock` or `mediaSingle`; that rule is not
     ///   reproduced here because getting it subtly wrong would reject documents
     ///   Jira accepts.
+    /// - **The colour of a table cell or a panel.** The schema accepts any string
+    ///   for those two, and Jira holds documents with several notations.
+    /// - **Whether each `localId` is unique, and whether an account id exists.**
+    ///   The first is harmless when wrong, and only Jira can answer the second.
     /// - **The *contents* of an [`AdfExtraKeys`] map.** Only a collision with a
     ///   key the node writes itself is refused. What is left is by construction
     ///   an attribute Jira sent on that node, and refusing it would be refusing
@@ -225,7 +290,7 @@ impl AdfDocument {
     /// assert!(good.validate().is_ok());
     ///
     /// let unmodelled: AdfDocument =
-    ///     serde_json::from_str(r#"{"type":"doc","version":1,"content":[{"type":"table"}]}"#)?;
+    ///     serde_json::from_str(r#"{"type":"doc","version":1,"content":[{"type":"extension"}]}"#)?;
     /// assert!(matches!(
     ///     unmodelled.validate(),
     ///     Err(AdfValidationError::UnknownNode { .. })
@@ -245,13 +310,13 @@ impl AdfDocument {
 
         let mut path = PathStack::new();
         check_extra_keys(&self.other, DOC_OWN_KEYS, &path)?;
-        validate_blocks(&self.content, &mut path, 1)
+        validate_blocks(&self.content, &DOC, &mut path, 1)
     }
 }
 
 /// One step of a node's location within a document.
 #[derive(Debug, Clone, Copy)]
-enum Segment {
+pub(super) enum Segment {
     /// An index into a `content` array.
     Content(usize),
     /// An index into a `marks` array.
@@ -264,23 +329,23 @@ enum Segment {
 ///
 /// Kept as a stack and rendered only when an error is raised, so the common case
 /// allocates one `Vec` for the whole walk.
-struct PathStack(Vec<Segment>);
+pub(super) struct PathStack(Vec<Segment>);
 
 impl PathStack {
     const fn new() -> Self {
         Self(Vec::new())
     }
 
-    fn push(&mut self, segment: Segment) {
+    pub(super) fn push(&mut self, segment: Segment) {
         self.0.push(segment);
     }
 
-    fn pop(&mut self) {
+    pub(super) fn pop(&mut self) {
         self.0.pop();
     }
 
     /// Renders the current location, for example `doc.content[0].marks[1]`.
-    fn render(&self) -> String {
+    pub(super) fn render(&self) -> String {
         let mut out = String::from("doc");
         for segment in &self.0 {
             let (field, index) = match *segment {
@@ -303,7 +368,7 @@ impl PathStack {
 ///
 /// `reserved` is always one of this module's own constants, so the `key` in the
 /// error is a fixed string and never a name that came in from outside.
-fn check_extra_keys(
+pub(super) fn check_extra_keys(
     other: &AdfExtraKeys,
     reserved: &[&'static str],
     path: &PathStack,
@@ -325,7 +390,7 @@ fn check_extra_keys(
 }
 
 /// The same check applied to a node's `attrs` object, one path segment down.
-fn check_attrs_extra_keys(
+pub(super) fn check_attrs_extra_keys(
     other: &AdfExtraKeys,
     reserved: &[&'static str],
     path: &mut PathStack,
@@ -336,14 +401,15 @@ fn check_attrs_extra_keys(
     outcome
 }
 
-fn validate_blocks(
+pub(super) fn validate_blocks(
     blocks: &[AdfBlock],
+    parent: &Container,
     path: &mut PathStack,
     depth: usize,
 ) -> Result<(), AdfValidationError> {
     for (index, block) in blocks.iter().enumerate() {
         path.push(Segment::Content(index));
-        validate_block(block, path, depth)?;
+        validate_block(block, parent, path, depth)?;
         path.pop();
     }
     Ok(())
@@ -351,12 +417,27 @@ fn validate_blocks(
 
 fn validate_block(
     block: &AdfBlock,
+    parent: &Container,
     path: &mut PathStack,
     depth: usize,
 ) -> Result<(), AdfValidationError> {
     if depth > MAX_NESTING_DEPTH {
         return Err(AdfValidationError::TooDeep {
             max_depth: MAX_NESTING_DEPTH,
+            path: path.render(),
+        });
+    }
+    // Before the nesting check, so a node this crate does not know is reported as
+    // that and not as one in the wrong place.
+    if matches!(block, AdfBlock::Unknown(_)) {
+        return Err(AdfValidationError::UnknownNode {
+            path: path.render(),
+        });
+    }
+    if !parent.allows(block.node_name()) {
+        return Err(AdfValidationError::DisallowedChild {
+            parent: parent.name,
+            child: block.node_name(),
             path: path.render(),
         });
     }
@@ -409,31 +490,36 @@ fn validate_block(
         }
         AdfBlock::Blockquote { content, other } => {
             check_extra_keys(other, CONTENT_OWN_KEYS, path)?;
-            validate_blockquote(content, path, depth)
+            check_not_empty(content, BLOCKQUOTE.name, path)?;
+            validate_blocks(content, &BLOCKQUOTE, path, depth + 1)
         }
         AdfBlock::Rule => Ok(()),
+        AdfBlock::Table(table) => rules::table(table, path, depth),
+        AdfBlock::Panel(panel) => rules::panel(panel, path, depth),
+        AdfBlock::Expand(expand) => rules::expand(expand, path, depth),
+        AdfBlock::NestedExpand(expand) => rules::nested_expand(expand, path, depth),
+        AdfBlock::TaskList(list) => rules::task_list(list, path, depth),
+        AdfBlock::DecisionList(list) => rules::decision_list(list, path),
+        AdfBlock::MediaSingle(media) => rules::media_single(media, path),
+        AdfBlock::MediaGroup(group) => rules::media_group(group, path),
+        AdfBlock::BlockCard(card) => rules::block_card(card, path),
         AdfBlock::Unknown(_) => Err(AdfValidationError::UnknownNode {
             path: path.render(),
         }),
     }
 }
 
-fn validate_blockquote(
-    content: &[AdfBlock],
-    path: &mut PathStack,
-    depth: usize,
+/// Refuses a node with no children where ADF requires at least one.
+pub(super) fn check_not_empty<T>(
+    content: &[T],
+    node: &'static str,
+    path: &PathStack,
 ) -> Result<(), AdfValidationError> {
-    for (index, child) in content.iter().enumerate() {
-        path.push(Segment::Content(index));
-        if matches!(child, AdfBlock::Blockquote { .. }) {
-            return Err(AdfValidationError::DisallowedChild {
-                parent: "blockquote",
-                child: "blockquote",
-                path: path.render(),
-            });
-        }
-        validate_block(child, path, depth + 1)?;
-        path.pop();
+    if content.is_empty() {
+        return Err(AdfValidationError::EmptyContent {
+            node,
+            path: path.render(),
+        });
     }
     Ok(())
 }
@@ -444,23 +530,13 @@ fn validate_list(
     depth: usize,
     node: &'static str,
 ) -> Result<(), AdfValidationError> {
-    if items.is_empty() {
-        return Err(AdfValidationError::EmptyContent {
-            node,
-            path: path.render(),
-        });
-    }
+    check_not_empty(items, node, path)?;
 
     for (index, item) in items.iter().enumerate() {
         path.push(Segment::Content(index));
         check_extra_keys(&item.other, CONTENT_OWN_KEYS, path)?;
-        if item.content.is_empty() {
-            return Err(AdfValidationError::EmptyContent {
-                node: "listItem",
-                path: path.render(),
-            });
-        }
-        validate_blocks(&item.content, path, depth + 2)?;
+        check_not_empty(&item.content, LIST_ITEM.name, path)?;
+        validate_blocks(&item.content, &LIST_ITEM, path, depth + 2)?;
         path.pop();
     }
     Ok(())
@@ -487,15 +563,15 @@ fn validate_code_block(
                     });
                 }
             }
-            AdfInline::HardBreak => {
-                return Err(AdfValidationError::DisallowedChild {
-                    parent: "codeBlock",
-                    child: "hardBreak",
+            AdfInline::Unknown(_) => {
+                return Err(AdfValidationError::UnknownNode {
                     path: path.render(),
                 });
             }
-            AdfInline::Unknown(_) => {
-                return Err(AdfValidationError::UnknownNode {
+            other => {
+                return Err(AdfValidationError::DisallowedChild {
+                    parent: "codeBlock",
+                    child: other.node_name(),
                     path: path.render(),
                 });
             }
@@ -505,7 +581,10 @@ fn validate_code_block(
     Ok(())
 }
 
-fn validate_inlines(content: &[AdfInline], path: &mut PathStack) -> Result<(), AdfValidationError> {
+pub(super) fn validate_inlines(
+    content: &[AdfInline],
+    path: &mut PathStack,
+) -> Result<(), AdfValidationError> {
     for (index, inline) in content.iter().enumerate() {
         path.push(Segment::Content(index));
         match inline {
@@ -519,6 +598,11 @@ fn validate_inlines(content: &[AdfInline], path: &mut PathStack) -> Result<(), A
                 validate_marks(marks, path)?;
             }
             AdfInline::HardBreak => {}
+            AdfInline::Mention(mention) => rules::mention(mention, path)?,
+            AdfInline::Emoji(emoji) => rules::emoji(emoji, path)?,
+            AdfInline::Date(date) => rules::date(date, path)?,
+            AdfInline::Status(status) => rules::status(status, path)?,
+            AdfInline::InlineCard(card) => rules::inline_card(card, path)?,
             AdfInline::Unknown(_) => {
                 return Err(AdfValidationError::UnknownNode {
                     path: path.render(),
@@ -535,7 +619,7 @@ fn validate_marks(marks: &[AdfMark], path: &mut PathStack) -> Result<(), AdfVali
         path.push(Segment::Marks(index));
         match mark {
             AdfMark::Link { attrs, other } => {
-                check_extra_keys(other, LINK_OWN_KEYS, path)?;
+                check_extra_keys(other, ATTRS_OWN_KEYS, path)?;
                 check_attrs_extra_keys(&attrs.other, LINK_ATTRS_OWN_KEYS, path)?;
                 if attrs.href.trim().is_empty() {
                     return Err(AdfValidationError::EmptyLinkHref {
@@ -548,6 +632,10 @@ fn validate_marks(marks: &[AdfMark], path: &mut PathStack) -> Result<(), AdfVali
             | AdfMark::Code
             | AdfMark::Strike
             | AdfMark::Underline => {}
+            AdfMark::TextColor(color) | AdfMark::BackgroundColor(color) => {
+                rules::color_mark(color, mark.mark_name(), path)?;
+            }
+            AdfMark::Subsup(subsup) => rules::subsup(subsup, path)?,
             AdfMark::Unknown(_) => {
                 return Err(AdfValidationError::UnknownNode {
                     path: path.render(),
@@ -555,6 +643,30 @@ fn validate_marks(marks: &[AdfMark], path: &mut PathStack) -> Result<(), AdfVali
             }
         }
         path.pop();
+    }
+    check_code_mark_company(marks, path)
+}
+
+/// Refuses a mark sharing a run with `code`, unless it is a `link`.
+///
+/// ADF has two kinds of marked text. One takes every formatting mark except
+/// `code`; the other takes `code` and `link`. A run that mixes them is neither.
+fn check_code_mark_company(
+    marks: &[AdfMark],
+    path: &mut PathStack,
+) -> Result<(), AdfValidationError> {
+    if !marks.contains(&AdfMark::Code) {
+        return Ok(());
+    }
+
+    for (index, mark) in marks.iter().enumerate() {
+        if !matches!(mark, AdfMark::Code | AdfMark::Link { .. }) {
+            path.push(Segment::Marks(index));
+            return Err(AdfValidationError::DisallowedMarkCombination {
+                mark: mark.mark_name(),
+                path: path.render(),
+            });
+        }
     }
     Ok(())
 }
@@ -623,7 +735,7 @@ mod tests {
         let document = parse(
             r#"{"type":"doc","version":1,"content":[
                 {"type":"paragraph","content":[{"type":"text","text":"ok"}]},
-                {"type":"table","content":[]}
+                {"type":"extension","attrs":{"extensionKey":"chart"}}
             ]}"#,
         );
         assert_eq!(
@@ -639,7 +751,7 @@ mod tests {
         let document = parse(
             r#"{"type":"doc","version":1,"content":[{"type":"paragraph","content":[
                 {"type":"text","text":"hi "},
-                {"type":"mention","attrs":{"id":"557058:x"}}
+                {"type":"placeholder","attrs":{"text":"type here"}}
             ]}]}"#,
         );
         assert_eq!(
@@ -653,12 +765,12 @@ mod tests {
     #[test]
     fn an_unmodelled_mark_is_rejected_with_its_path() {
         let document = parse(
-            r##"{"type":"doc","version":1,"content":[{"type":"paragraph","content":[
+            r#"{"type":"doc","version":1,"content":[{"type":"paragraph","content":[
                 {"type":"text","text":"hi","marks":[
                     {"type":"strong"},
-                    {"type":"textColor","attrs":{"color":"#ff5630"}}
+                    {"type":"annotation","attrs":{"id":"a-1","annotationType":"inlineComment"}}
                 ]}
-            ]}]}"##,
+            ]}]}"#,
         );
         assert_eq!(
             error_of(&document),
@@ -672,7 +784,7 @@ mod tests {
     fn an_unmodelled_node_inside_a_list_item_is_rejected() {
         let document = parse(
             r#"{"type":"doc","version":1,"content":[{"type":"bulletList","content":[
-                {"type":"listItem","content":[{"type":"mediaSingle","content":[]}]}
+                {"type":"listItem","content":[{"type":"extension","attrs":{}}]}
             ]}]}"#,
         );
         assert_eq!(
@@ -1034,7 +1146,7 @@ mod tests {
         let secret = "s3cr3t-token-value";
         let document = AdfDocument::new([AdfBlock::paragraph([
             AdfInline::text(secret),
-            AdfInline::Unknown(json!({"type": "mention", "attrs": {"id": secret}})),
+            AdfInline::Unknown(json!({"type": "placeholder", "attrs": {"text": secret}})),
         ])]);
         let message = error_of(&document).to_string();
         assert!(!message.contains(secret), "error leaked node content");
