@@ -9,6 +9,7 @@ use crate::confluence::Confluence;
 use crate::error::{
     map_error_response, AtlassianError, DiagnosticsPolicy, FailureContext, FailureShape, Result,
 };
+use crate::rest::read_accepted;
 use crate::retry::read_retry_delay;
 use crate::secret::{zeroize_string, SecretString};
 use crate::service_management::ServiceManagement;
@@ -751,7 +752,7 @@ impl AtlassianClient {
                 .json(&payload),
             )
             .await?;
-        Ok(response.json().await?)
+        read_accepted(response).await
     }
 
     /// List comments on an issue with Jira pagination.
@@ -911,7 +912,7 @@ impl AtlassianClient {
                 .multipart(form),
             )
             .await?;
-        Ok(response.json().await?)
+        read_accepted(response).await
     }
 
     /// Retrieve an issue's changelog with Jira pagination.
@@ -985,7 +986,8 @@ impl AtlassianClient {
     /// Returns an error if Jira rejects the create, or if Jira accepts it and
     /// its response cannot be read. Only the first means no issue was made: an
     /// unreadable response leaves an issue whose key nothing learned, which a
-    /// retry would duplicate, so that case is logged.
+    /// retry would duplicate. That error says so and has a success
+    /// [`status_code`](AtlassianError::status_code), and the case is logged.
     pub async fn create_issue_key(&self, request: CreateIssueRequest) -> Result<String> {
         info!("Creating new issue");
         debug!("New issue summary: {}", preview(&request.fields.summary));
@@ -1004,10 +1006,7 @@ impl AtlassianClient {
             )
             .await?;
 
-        let created_issue: CreateIssueResponse =
-            response.json().await.inspect_err(|error| {
-                error!("Jira accepted the create but its response could not be read, so the created issue has no key here: {error}");
-            })?;
+        let created_issue: CreateIssueResponse = read_accepted(response).await?;
         info!("Successfully created issue: {}", created_issue.key);
 
         Ok(created_issue.key)
@@ -1652,6 +1651,34 @@ mod tests {
             .expect_err("a create response without a key cannot yield one");
 
         assert!(matches!(error, AtlassianError::Http { .. }), "{error:?}");
+        assert_eq!(error.status_code(), Some(201));
+        assert!(!error.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn a_comment_or_attachment_with_an_unreadable_reply_says_it_was_accepted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(201).set_body_string("{\"id\""))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = create_mock_client(&server);
+        let file = std::env::temp_dir().join(format!(
+            "threatflux-atlassian-unread-attachment-{}.txt",
+            std::process::id()
+        ));
+        fs::write(&file, "note").unwrap();
+
+        let comment = client.add_issue_comment("KAN-77", "body").await;
+        let attachment = client.add_issue_attachment("KAN-77", &file).await;
+        fs::remove_file(&file).unwrap();
+
+        for error in [comment, attachment].map(|outcome| outcome.expect_err("half a reply")) {
+            assert!(error.to_string().contains("accepted a write"), "{error}");
+            assert_eq!(error.status_code(), Some(201));
+            assert!(!error.is_retryable());
+        }
     }
 
     /// Read this before "fixing" the inline comment body in `transition_issue`

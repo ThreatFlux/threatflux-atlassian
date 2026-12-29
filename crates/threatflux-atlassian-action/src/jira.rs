@@ -78,7 +78,7 @@ pub(crate) async fn create_or_reconcile(
                 error,
                 AtlassianError::Timeout { .. }
                     | AtlassianError::Http {
-                        status_code: None | Some(500..=599),
+                        status_code: None | Some(200..=299 | 500..=599),
                         ..
                     }
                     | AtlassianError::JiraApi {

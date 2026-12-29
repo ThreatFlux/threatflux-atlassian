@@ -989,7 +989,13 @@ mod tests {
 
         let (rule, event) = standard_rule_and_event("Severity: high\nPackage: foo");
         let matched = evaluate_rule(&rule, &event).unwrap().unwrap();
-        for (status, matching_row) in [(503, true), (503, false), (400, false)] {
+        for (status, matching_row) in [
+            (503, true),
+            (503, false),
+            (201, true),
+            (201, false),
+            (400, false),
+        ] {
             let mock = JiraMock::start().await;
             let matching_label = if matching_row {
                 matched.dedupe_label.as_str()
@@ -1040,7 +1046,7 @@ mod tests {
                 let error = format!("{:#}", result.unwrap_err());
                 assert_eq!(
                     error.contains("Jira create outcome is unknown"),
-                    status == 503
+                    status != 400
                 );
             }
 
@@ -1051,7 +1057,7 @@ mod tests {
                 .into_iter()
                 .filter(|call| call.method == "POST" && call.path == SEARCH_ENDPOINT)
                 .collect();
-            assert_eq!(searches.len(), if status == 503 { 2 } else { 1 });
+            assert_eq!(searches.len(), if status == 400 { 1 } else { 2 });
             if let Some(probe) = searches.get(1) {
                 let jql = crate::jira::try_build_dedupe_jql(&rule, &matched.dedupe_label).unwrap();
                 assert_eq!(probe.body_json().unwrap()["jql"], jql);

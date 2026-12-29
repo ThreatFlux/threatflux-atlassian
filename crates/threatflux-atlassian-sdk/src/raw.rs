@@ -195,7 +195,7 @@ impl ApiRequest {
     /// no effect on a `PUT`, `PATCH` or `DELETE`, which are always writes.
     #[must_use]
     pub const fn read_only(mut self) -> Self {
-        self.read_only = true;
+        self.read_only = matches!(self.method, ApiMethod::Get | ApiMethod::Post);
         self
     }
 
@@ -282,7 +282,7 @@ impl AtlassianClient {
     /// The escape hatch for an endpoint this crate has no method for. See
     /// [`raw`](crate::raw) for an example and for how paths are written.
     ///
-    /// A `GET`, and a request marked [`read_only`](ApiRequest::read_only), is
+    /// A `GET`, and a `POST` marked [`read_only`](ApiRequest::read_only), is
     /// retried after a transient failure like every read. Anything else is sent
     /// once.
     ///
@@ -303,7 +303,7 @@ impl AtlassianClient {
         }
         let headers = request.header_map()?;
         let segments: Vec<&str> = request.segments.iter().map(String::as_str).collect();
-        let idempotency = if request.read_only && request.method == ApiMethod::Post {
+        let idempotency = if request.read_only {
             Idempotency::ReadOnly
         } else {
             Idempotency::UnsafeWrite
@@ -325,12 +325,11 @@ impl AtlassianClient {
                 Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
             })
             .collect();
-        let is_write = request.method != ApiMethod::Get && !request.read_only;
         let body = response.bytes().await.map_err(|cause| {
-            if is_write {
-                accepted_but_unread(status, cause)
-            } else {
+            if request.read_only {
                 cause.into()
+            } else {
+                accepted_but_unread(status, cause)
             }
         })?;
         Ok(ApiResponse {
@@ -490,7 +489,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = async {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = [0; 4096];
                 assert!(stream.read(&mut request).await.unwrap() > 0);
@@ -513,15 +512,18 @@ mod tests {
             let write = client
                 .request(&ApiRequest::new(ApiMethod::Post, path))
                 .await;
+            let marked = client.request(&ApiRequest::patch(path).read_only()).await;
             let read = client.request(&ApiRequest::get(path)).await;
-            (write.unwrap_err(), read.unwrap_err())
+            ([write, marked].map(Result::unwrap_err), read.unwrap_err())
         };
 
-        let ((), (write, read)) = tokio::join!(server, calls);
+        let ((), (writes, read)) = tokio::join!(server, calls);
 
-        assert!(write.to_string().contains("accepted a write"), "{write}");
-        assert_eq!(write.status_code(), Some(201));
-        assert!(!write.is_retryable());
+        for write in writes {
+            assert!(write.to_string().contains("accepted a write"), "{write}");
+            assert_eq!(write.status_code(), Some(201));
+            assert!(!write.is_retryable());
+        }
         assert!(!read.to_string().contains("accepted a write"), "{read}");
     }
 }
