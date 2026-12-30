@@ -61,6 +61,9 @@ jobs:
     uses: ThreatFlux/github_actions/.github/workflows/reusable-auto-release.yml@dc399ab44df1212a018b860438b42a311860082f # v0.7.16
     with:
       bump: ${{ github.event.inputs.version_bump || 'auto' }}
+      # Below 1.0.0 a breaking change raises the minor version. Without this the
+      # automation turns it into 1.0.0. A manual major bump still gives 1.0.0.
+      pre-v1-breaking-minor: true
       # Only a manual dispatch can request a dry run; workflow_run always releases.
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
       # main is protected with enforce_admins, so the version bump cannot be
