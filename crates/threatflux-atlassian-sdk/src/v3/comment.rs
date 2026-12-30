@@ -30,6 +30,7 @@ use serde_json::Value;
 use super::model::V3User;
 use crate::adf::{AdfDocument, RichText};
 use crate::error::{AtlassianError, Result};
+use crate::rest::{starts_too_early, Page};
 
 /// What [`V3AddCommentRequest::into_wire`] fails with on an empty body.
 ///
@@ -124,6 +125,15 @@ pub struct V3CommentPage {
     /// How many comments the issue has in total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+}
+
+impl Page for V3CommentPage {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        // A page that does not say where it starts counts as the first one, as it does
+        // for the offset after it.
+        let start = Some(self.start_at.unwrap_or(0));
+        starts_too_early(start, self.comments.len(), sent("startAt"))
+    }
 }
 
 impl V3CommentPage {
@@ -331,12 +341,62 @@ pub struct V3AddCommentRequest {
     /// Held as a [`RichText`] and normalized to ADF on the way out, so a caller
     /// may pass a `&str` and still never send a plain string to a v3 endpoint.
     pub body: RichText,
+    /// Who can see the comment. Everyone who can see the issue by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<V3Visibility>,
+}
+
+/// The group or project role that a comment or worklog is limited to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct V3Visibility {
+    /// `group` or `role`.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Name of the group or role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Id of the group, or name of the role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+}
+
+impl V3Visibility {
+    /// Limited to a project role, by name.
+    #[must_use]
+    pub fn role(name: impl Into<String>) -> Self {
+        Self {
+            kind: Some("role".to_string()),
+            value: Some(name.into()),
+            identifier: None,
+        }
+    }
+
+    /// Limited to a group, by id.
+    #[must_use]
+    pub fn group(id: impl Into<String>) -> Self {
+        Self {
+            kind: Some("group".to_string()),
+            value: None,
+            identifier: Some(id.into()),
+        }
+    }
 }
 
 impl V3AddCommentRequest {
     /// A comment carrying `body`.
     pub fn new(body: impl Into<RichText>) -> Self {
-        Self { body: body.into() }
+        Self {
+            body: body.into(),
+            visibility: None,
+        }
+    }
+
+    /// Limits who can see the comment.
+    #[must_use]
+    pub fn with_visibility(mut self, visibility: V3Visibility) -> Self {
+        self.visibility = Some(visibility);
+        self
     }
 
     /// Normalizes the body into the one v3 wire form.
@@ -354,13 +414,14 @@ impl V3AddCommentRequest {
 
         Ok(Self {
             body: RichText::Adf(body),
+            visibility: self.visibility,
         })
     }
 }
 
 impl From<RichText> for V3AddCommentRequest {
     fn from(body: RichText) -> Self {
-        Self { body }
+        Self::new(body)
     }
 }
 

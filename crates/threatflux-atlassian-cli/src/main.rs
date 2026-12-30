@@ -17,10 +17,10 @@ use fluxencrypt::keys::KeyPair;
 use fluxencrypt::{Config as FluxConfig, HybridCipher};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::{self, json};
+use serde_json::{self, json, Value};
 use threatflux_atlassian_sdk::{
-    AtlassianClient, AtlassianConfig, CreateIssueRequest, HostPolicy, JiraField, JqlBuilder,
-    SecretString, UpdateIssueRequest,
+    AtlassianClient, AtlassianConfig, AtlassianError, CreateIssueRequest, HostPolicy, JiraField,
+    JiraIssue, JqlBuilder, SecretString, UpdateIssueRequest,
 };
 use tracing::Level;
 
@@ -96,7 +96,11 @@ enum Commands {
         #[arg(value_name = "KEY")]
         issue: String,
     },
-    /// Compatibility search using upstream-deprecated GET /rest/api/2/search.
+    /// Search issues with JQL.
+    ///
+    /// The query needs a restriction: Jira refuses `ORDER BY` on its own. `--start`
+    /// skips results by reading past them, and `total` is approximate unless the
+    /// output reaches the last match.
     IssueSearch {
         #[arg(long, value_name = "JQL", required = true)]
         jql: String,
@@ -105,14 +109,14 @@ enum Commands {
         #[arg(long, value_name = "LIMIT")]
         limit: Option<u32>,
     },
-    /// Compatibility project list using deprecated GET /rest/api/2/project.
+    /// List every project the credentials can see.
     ProjectsList,
     /// Retrieve a specific project by key or ID.
     ProjectGet {
         #[arg(value_name = "KEY_OR_ID")]
         project: String,
     },
-    /// Compatibility project search using deprecated GET /rest/api/2/search.
+    /// List the issues of one project. `--start` and `total` work as in `issue-search`.
     ProjectIssues {
         #[arg(value_name = "KEY")]
         project: String,
@@ -420,11 +424,7 @@ async fn main() -> Result<()> {
             let payload: CreateIssueRequest = load_json_file(&request).with_context(|| {
                 format!("failed to load issue request from {}", request.display())
             })?;
-            let issue = client
-                .create_issue(payload)
-                .await
-                .context("failed to create issue")?;
-            print_json(&issue)?;
+            print_json(&created_issue_output(client.create_issue(payload).await)?)?;
         }
         Commands::IssueUpdateStoryPoints {
             issue,
@@ -819,6 +819,26 @@ fn project_issues_jql(project: &str) -> Result<String> {
         .with_context(|| format!("failed to build a JQL query for project {project}"))
 }
 
+/// What `issue-create` prints for the outcome of a create.
+///
+/// An issue that was created and could not be read back is a success with less to
+/// show, not a failure: a script that retries on a non-zero exit would create the
+/// issue a second time.
+fn created_issue_output(created: threatflux_atlassian_sdk::Result<JiraIssue>) -> Result<Value> {
+    match created {
+        Ok(issue) => Ok(serde_json::to_value(issue)?),
+        Err(AtlassianError::IssueCreatedUnread { issue_key, cause }) => {
+            tracing::warn!("issue {issue_key} was created but could not be read back: {cause}");
+            Ok(json!({
+                "key": issue_key,
+                "action": "create_issue",
+                "read_back_error": cause.to_string(),
+            }))
+        }
+        Err(error) => Err(error).context("failed to create issue"),
+    }
+}
+
 fn normalize_comment(comment: Option<&str>) -> Option<String> {
     comment
         .map(str::trim)
@@ -878,9 +898,29 @@ fn print_json<T: Serialize>(value: &T) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_comment, normalize_secret, project_issues_jql, Cli, Commands};
+    use super::{
+        created_issue_output, normalize_comment, normalize_secret, project_issues_jql, Cli,
+        Commands,
+    };
     use clap::Parser;
-    use threatflux_atlassian_sdk::SecretString;
+    use threatflux_atlassian_sdk::{AtlassianError, SecretString};
+
+    #[test]
+    fn a_create_that_could_not_be_read_back_still_prints_the_key() {
+        let output = created_issue_output(Err(AtlassianError::IssueCreatedUnread {
+            issue_key: "KAN-7".to_string(),
+            cause: Box::new(AtlassianError::jira_api("HTTP 503", Some(503))),
+        }))
+        .expect("the issue exists, so the command succeeded");
+
+        assert_eq!(output["key"], "KAN-7");
+        assert!(output["read_back_error"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("503")));
+        assert!(
+            created_issue_output(Err(AtlassianError::jira_api("rejected", Some(400)))).is_err()
+        );
+    }
 
     #[test]
     fn project_issues_jql_quotes_the_project_key() {

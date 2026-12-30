@@ -192,12 +192,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("   fields.insert(\"customfield_10100\".to_string(), Value::Number(5.0.into()));");
     println!("   client.update_issue(\"TMP-123\", fields).await?;");
 
-    // 5. Legacy Search and Filter Operations
-    println!("\n5️⃣ Legacy Search and Filter Examples (compatibility only):");
-    println!(
-        "   ⚠️  search_issues uses GET /rest/api/2/search, which Atlassian is removing; \
-         use enhanced /rest/api/2/search/jql in new implementation work."
-    );
+    // 5. Search and Filter Operations
+    println!("\n5️⃣ Search and Filter Examples:");
 
     let search_examples = vec![
         ("Recent Issues", "created >= -7d ORDER BY created DESC"),

@@ -1,8 +1,7 @@
 # SDK Configuration Reference
 
-This reference describes the behavior implemented by `threatflux-atlassian-sdk`. It is intentionally narrower than
-Atlassian's full platform: the supported path is direct Jira Cloud REST API v2 access with an account email and API
-token.
+This reference describes how `threatflux-atlassian-sdk` is configured. The same settings apply to every product the
+client reaches: Jira, Jira Software, Jira Service Management and Confluence.
 
 This independent project is not affiliated with, endorsed by, or sponsored by Atlassian.
 
@@ -36,6 +35,7 @@ construction cannot smuggle a destination past it.
 | `JIRA_URL` | Yes | Parsed as a URL. HTTPS is required unconditionally; `JIRA_VERIFY_SSL` does not gate the scheme, and no environment can select the one policy that admits `http://`. |
 | `JIRA_USERNAME` | Yes* | Trimmed account email. A present but empty value is an error. |
 | `JIRA_API_TOKEN` | Yes* | Trimmed API token. A present but empty value is an error. |
+| `JIRA_AUTH_SCHEME` | No | `basic` (the default) or `bearer`. Under `bearer`, `JIRA_API_TOKEN` is sent as a bearer token and `JIRA_USERNAME` is not needed. Any other value is an error. |
 | `JIRA_TIMEOUT` | No | Unsigned integer seconds; an invalid value is an error. |
 | `JIRA_HOST_POLICY` | No | `atlassian-cloud` (the default) or `allowlist:<host>[,<host>]`. The `loopback` token is refused. An empty or unrecognized value is an error. |
 | `JIRA_VERIFY_SSL` | No | Read only in order to refuse a downgrade. A value meaning *disabled* is a hard configuration error; a value meaning *enabled* leaves the default in place. |
@@ -43,6 +43,23 @@ construction cannot smuggle a destination past it.
 <!-- END ENV_VARS -->
 
 \* `JIRA_USERNAME` and `JIRA_API_TOKEN` can each be supplied through their encrypted alternatives below.
+
+### Bearer tokens and the API gateway
+
+An unscoped API token authenticates with Basic on the site's own URL, which is what the variables above describe. Every
+other Cloud credential goes through Atlassian's gateway, `https://api.atlassian.com/ex/jira/<cloud-id>`:
+
+| Credential | `JIRA_URL` | `JIRA_AUTH_SCHEME` | `JIRA_USERNAME` |
+| --- | --- | --- | --- |
+| API token without scopes | `https://<site>.atlassian.net` | `basic` | Account email |
+| API token with scopes | Gateway | `basic` | Account email |
+| Service account API token | Gateway | `bearer` | Not needed |
+| OAuth 2.0 (3LO) access token | Gateway | `bearer` | Not needed |
+| Data Center personal access token | The deployment's URL | `bearer` | Not needed |
+
+In code, `AtlassianConfig::gateway_url(cloud_id)` builds the gateway URL and `AtlassianConfig::bearer(url, token)` the
+configuration. `AtlassianClient::with_bearer_token` replaces the token on a client once it has been refreshed. The one
+gateway URL reaches Jira and Confluence: the client switches the product prefix for Confluence requests.
 
 ### What the environment may not relax
 
@@ -138,8 +155,7 @@ manager, restrict process-environment access, and separate ciphertext from decry
 
 ## Authentication Scope
 
-The direct client builds `Authorization: Basic base64(email:api_token)` and sends it to Jira REST API v2 paths joined to
-`JIRA_URL`. Use an Atlassian API token, not an account password. The account's Jira permissions determine what each call
+By default the client builds `Authorization: Basic base64(email:api_token)` and sends it to paths joined to `JIRA_URL`. Use an Atlassian API token, not an account password. The account's Jira permissions determine what each call
 can read or change.
 
 Atlassian documents Basic auth for personal scripts, bots, and ad-hoc calls. Organizations building distributable
@@ -193,7 +209,7 @@ compared against the URL host, which excludes the port; the only `:` an entry ma
 
 ## Retries and Rate Limits
 
-Jira REST GET requests and the two read-only enhanced JQL POSTs retry connection failures, request timeouts, and
+GET requests and the POSTs that only read, such as search, counts and bulk reads, retry connection failures, request timeouts, and
 HTTP 429, 502, 503, and 504. `JIRA_MAX_RETRIES` limits additional attempts after the first request and `JIRA_TIMEOUT`
 applies to each attempt. Backoff starts at `retry_delay`, doubles with jitter, and honors `Retry-After` in either
 seconds or HTTP-date format. Each delay is capped at 60 seconds. If the server asks for a longer wait, the SDK
@@ -230,19 +246,14 @@ labels and issue text.
 `AtlassianConfig` derives `Debug` but deliberately derives neither `Serialize` nor `Deserialize`, so it cannot be
 written into a log line, a cache file, or a diagnostic dump by a caller who never intended to. Its `api_token` is a
 `SecretString`, which has no `Serialize` at all and whose hand-written `Debug` redacts the value, so the derived `Debug`
-on the surrounding struct is redacted too. The Remote OAuth token types dropped `Serialize` as well, and their
+on the surrounding struct is redacted too. The OAuth token types dropped `Serialize` as well, and their
 credential fields are `SecretString`, so their `Debug` is redacted and serializing one is a compile error.
 
 `AtlassianError` itself still derives `Serialize`. Under the default policy it carries only metadata, but a caller who
 opted into `IncludeBody` and then serializes the error will write the response body wherever that goes.
 
-## Legacy Remote MCP Configuration
+## Remote MCP
 
-The retained Remote MCP types accept a client ID and callback port directly. The example also reads
-`ATLASSIAN_CLIENT_ID` and `ATLASSIAN_CALLBACK_PORT`, but the SDK constructor does not read these variables itself.
-
-The module is not usable with Atlassian's current Rovo MCP service: it targets the `/v1/sse` URL that Atlassian stopped
-supporting after June 30, 2026, does not implement Streamable HTTP, does not run the callback listener, and stores
-tokens only in memory. See
-[Atlassian's OAuth migration notice](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/)
-and use a supported MCP client instead.
+`AtlassianRemoteClient` was removed. It only spoke to `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped
+serving after [June 30, 2026](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
+`ATLASSIAN_CLIENT_ID` and `ATLASSIAN_CALLBACK_PORT`, which its example read, no longer have any effect.

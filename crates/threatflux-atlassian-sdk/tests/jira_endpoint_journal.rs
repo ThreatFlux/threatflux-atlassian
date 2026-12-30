@@ -56,8 +56,8 @@ use threatflux_atlassian_sdk::v3::{
     V3GetIssueOptions, V3NamedRef, V3ProjectRef, V3UpdateIssueRequest,
 };
 use threatflux_atlassian_sdk::{
-    AtlassianClient, AtlassianConfig, CreateIssueFields, CreateIssueRequest, HostPolicy,
-    IssueTypeReference, ProjectReference,
+    AtlassianClient, AtlassianConfig, AtlassianError, CreateIssueFields, CreateIssueRequest,
+    HostPolicy, IssueReference, IssueTypeReference, ProjectReference,
 };
 use threatflux_atlassian_testkit::fixtures;
 use threatflux_atlassian_testkit::golden::assert_json_eq;
@@ -169,7 +169,7 @@ fn v2_issue_body(self_url: &str) -> Value {
                 "id": "1",
                 "name": "To Do",
                 "description": "Pending work",
-                "category": {
+                "statusCategory": {
                     "id": 2,
                     "key": "new",
                     "name": "To Do",
@@ -261,6 +261,10 @@ async fn v2_create_issue_posts_then_reads_the_issue_back() {
 
     assert_eq!(issue.key, "TEST-123");
     assert_eq!(issue.fields.summary, "Created issue");
+    assert_eq!(
+        issue.fields.status.category.map(|category| category.key),
+        Some("new".to_string())
+    );
 
     // The nested `"id": null`s are the v2 wire form as it ships today.
     // `skip_serializing_if` was applied to `CreateIssueFields`' own optional
@@ -290,6 +294,89 @@ async fn v2_create_issue_posts_then_reads_the_issue_back() {
         2,
         "the v2 create is exactly one POST and one GET"
     );
+}
+
+/// Creating a child issue reads back a `parent`, which Jira nests as a summary.
+///
+/// The summary carries no project, labels or components. Requiring them made this
+/// call report a failure for an issue it had just created.
+#[tokio::test]
+async fn v2_create_issue_reads_back_a_child_with_its_nested_parent() {
+    let mock = JiraMock::start().await;
+    let self_url = format!("{}/rest/api/2/issue/10001", mock.uri());
+    mock.stub(
+        "POST",
+        "/rest/api/2/issue",
+        Step::json(
+            201,
+            &json!({"id": "10001", "key": "TEST-123", "self": self_url}),
+        ),
+    )
+    .await;
+    let mut stored = v2_issue_body(&self_url);
+    stored["fields"]["parent"] = json!({
+        "id": "10000",
+        "key": "TEST-100",
+        "self": "https://company.atlassian.net/rest/api/2/issue/10000",
+        "fields": {
+            "summary": "The epic",
+            "status": {"id": "3", "name": "In Progress",
+                       "statusCategory": {"id": 4, "key": "indeterminate",
+                                          "colorName": "yellow", "name": "In Progress"}},
+            "priority": {"id": "3", "name": "Medium"},
+            "issuetype": {"id": "10002", "name": "Epic", "subtask": false, "hierarchyLevel": 1}
+        }
+    });
+    mock.stub(
+        "GET",
+        "/rest/api/2/issue/TEST-123",
+        Step::json(200, &stored),
+    )
+    .await;
+
+    let mut request = v2_create_request(None);
+    request.fields.parent = Some(IssueReference::by_key("TEST-100"));
+    let issue = client_for(&mock)
+        .create_issue(request)
+        .await
+        .expect("the create succeeds");
+
+    let parent = issue.fields.parent.expect("the parent is read");
+    assert_eq!(parent.key, "TEST-100");
+    assert_eq!(parent.fields.summary, "The epic");
+    assert_eq!(parent.fields.project.key, "TEST");
+}
+
+/// A create whose read-back fails names the issue that exists and is never
+/// reported as retryable, even when the cause on its own would be.
+#[tokio::test]
+async fn v2_create_issue_hands_back_the_key_when_the_read_back_fails() {
+    let mock = JiraMock::start().await;
+    mock.stub(
+        "POST",
+        "/rest/api/2/issue",
+        Step::json(201, &json!({"id": "10001", "key": "TEST-123"})),
+    )
+    .await;
+    mock.stub(
+        "GET",
+        "/rest/api/2/issue/TEST-123",
+        Step::status(429).header("Retry-After", "3600"),
+    )
+    .await;
+
+    let error = client_for(&mock)
+        .create_issue(v2_create_request(None))
+        .await
+        .expect_err("the read-back was refused");
+
+    assert!(!error.is_retryable(), "a retry would create a duplicate");
+    let AtlassianError::IssueCreatedUnread { issue_key, cause } = error else {
+        panic!("expected the created key back, got {error:?}");
+    };
+    assert_eq!(issue_key, "TEST-123");
+    assert!(cause.is_retryable(), "the read itself may be repeated");
+    mock.assert_call_count("POST", "/rest/api/2/issue", 1).await;
 }
 
 /// The v2 comment write and read, with the wire shapes both directions.

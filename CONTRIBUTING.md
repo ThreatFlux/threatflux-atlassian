@@ -50,7 +50,7 @@ We use [Conventional Commits](https://www.conventionalcommits.org/):
 feat: add Jira bulk transition command
 fix: handle Jira pagination correctly
 docs: update Atlassian client setup instructions
-refactor: simplify Remote MCP auth flow
+refactor: simplify the OAuth token exchange
 ```
 
 ### Breaking Changes

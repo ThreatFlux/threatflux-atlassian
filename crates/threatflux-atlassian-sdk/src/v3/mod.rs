@@ -64,12 +64,11 @@
 //! exists, so a document this crate could read but could not have built is
 //! refused locally instead of by Jira.
 //!
-//! Three methods carry rich text, and
-//! [`AdfDocument::validate`](crate::adf::AdfDocument::validate) gates all three
-//! -- [`JiraV3::create_issue`]'s description, [`JiraV3::add_comment`]'s body and
-//! [`JiraV3::update_issue_description`]. A gate that holds on two of them is not
-//! a gate: an `Unknown` node exists precisely so an unmodelled `table` or
-//! `mediaSingle` survives a *read*, and letting one back out through whichever
+//! [`AdfDocument::validate`](crate::adf::AdfDocument::validate) gates every typed
+//! member that carries rich text: descriptions, comments, worklogs, and the
+//! comments on a link or a transition. A gate that holds on all but one of them is
+//! not a gate: an `Unknown` node exists precisely so an unmodelled `extension` or
+//! `layoutSection` survives a *read*, and letting one back out through whichever
 //! write path was added last would serialize an arbitrary caller-supplied value
 //! into a request body as JSON structure.
 //!
@@ -113,17 +112,45 @@
 //! JQL-searchable for a plain API-token integration, so discovery stays
 //! label-based.
 
+mod bulk;
+mod collaboration;
 mod comment;
+mod issue;
 mod model;
+mod project;
 mod property;
 
+pub use bulk::{
+    BulkProgress, BulkTask, BulkTransitionQuery, BulkTransitions, RegisteredWebhooks, Webhook,
+    WebhookDetails, WebhookExpiry, WebhookRegistration, WorkflowTransitions, MAX_BULK_ISSUES,
+};
+pub use collaboration::{
+    Attachment, AttachmentSettings, CreatedRemoteLink, LinkIssues, RemoteApplication, RemoteIcon,
+    RemoteLink, RemoteLinkRequest, RemoteObject, RemoteStatus, V3IssueLink, V3LinkType, Votes,
+    Watchers, Worklog, WorklogOptions, WorklogPage, WorklogQuery, WorklogRequest,
+};
 pub use comment::{
     V3AddCommentRequest, V3Comment, V3CommentOrder, V3CommentPage, V3GetCommentsOptions,
+    V3Visibility,
+};
+pub use issue::{
+    ArchiveResult, BulkChangelogs, BulkCreateError, BulkCreated, ChangeItem, Changelog,
+    CreateMetaFields, CreateMetaIssueTypes, EditMeta, EditOptions, ElementErrors, FetchChangelogs,
+    FetchIssues, FetchedIssues, FieldMetadata, FieldSchema, IssueChangelog, IssueFetchError,
+    IssueTypeDetails, Notification, Recipients, TransitionRequest, V3Transition,
+    DEFAULT_BULK_FETCH, MAX_BULK_CREATE, MAX_BULK_FETCH,
 };
 pub use model::{
     V3CreateIssueFields, V3CreateIssueRequest, V3CreatedIssue, V3GetIssueOptions, V3Issue,
     V3IssueFields, V3IssueRef, V3NamedRef, V3ProjectRef, V3Status, V3StatusCategory,
     V3UpdateIssueRequest, V3User,
+};
+pub use project::{
+    CreateComponent, CreateProject, CreateVersion, CreatedProject, DeleteVersion, PermissionGrant,
+    PermissionSet, SaveFilter, ServerInfo, UpdateComponent, UpdateProject, UpdateVersion,
+    UserQuery, V3Component, V3ComponentQuery, V3Field, V3FieldQuery, V3Filter, V3FilterQuery,
+    V3Project, V3ProjectQuery, V3Version, V3VersionQuery, VersionIssueCounts,
+    VersionUnresolvedCount,
 };
 pub use property::{
     IssueProperty, IssuePropertyKey, IssuePropertyKeys, IssuePropertyRef, IssuePropertyWrite,
@@ -132,11 +159,12 @@ pub use property::{
 
 use reqwest::Method;
 use serde_json::Value;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use crate::adf::RichText;
 use crate::client::{preview, Idempotency, Transport, TransportRequest};
 use crate::error::{AtlassianError, Result};
+use crate::rest::read_accepted;
 
 /// The Jira field id of an issue description.
 ///
@@ -188,11 +216,14 @@ impl<'a> JiraV3<'a> {
     /// dropped after the status line -- **the issue exists and this returns
     /// `Err`.** What is lost is the whole of [`V3CreatedIssue`]: the key, the id
     /// and the API URL of an issue that is now in the project with nothing
-    /// pointing at it. The error carries no marker distinguishing it from a
-    /// create that never happened, so:
+    /// pointing at it. The error says that the write was accepted, and its
+    /// [`status_code`](AtlassianError::status_code) is the success Jira answered
+    /// with, which no other error from this method has. So:
     ///
-    /// - **Do not retry this call on an error.** A retry after a lost response
-    ///   creates a second issue. This is the narrow residue of the v2
+    /// - **Do not retry this call on that error, a server error or a lost
+    ///   connection.** The first left an issue and the others may have: a retry
+    ///   creates a second one. Only a refusal, by this crate or by Jira with a
+    ///   4xx, means that nothing was created. This is the narrow residue of the v2
     ///   POST-then-GET shape rather than a return of it: the only way in is a
     ///   success whose body will not parse, where the v2 path landed in the same
     ///   state whenever a perfectly ordinary follow-up `GET` failed.
@@ -203,10 +234,6 @@ impl<'a> JiraV3<'a> {
     /// - A caller that must not lose outputs -- a workflow step that publishes
     ///   the key -- has to write out what it knows *before* propagating this
     ///   error, because this method cannot do it for you.
-    ///
-    /// A future release is expected to make this case identifiable from the
-    /// error value itself. Until it does, an error from this method means
-    /// *unknown*, not *nothing happened*.
     ///
     /// # Example
     /// ```rust,no_run
@@ -238,10 +265,9 @@ impl<'a> JiraV3<'a> {
     /// if a custom field id collides with a modelled member -- both before any
     /// request is made, so neither costs a request. Otherwise whatever the
     /// transport returns. A rejected create made no issue; a 2xx whose body
-    /// cannot be read did make one, and returns an error indistinguishable from
-    /// the first kind. See *the one failure this cannot report cleanly* above:
-    /// the key is gone, the `ERROR` line is the only record, and a retry
-    /// duplicates the issue.
+    /// cannot be read did make one, and returns an error that carries that 2xx.
+    /// See *the one failure this cannot report cleanly* above: the key is gone,
+    /// and a retry duplicates the issue.
     pub async fn create_issue(&self, request: V3CreateIssueRequest) -> Result<V3CreatedIssue> {
         let request = request.into_wire()?;
 
@@ -261,9 +287,7 @@ impl<'a> JiraV3<'a> {
             )
             .await?;
 
-        let created: V3CreatedIssue = response.json().await.inspect_err(|error| {
-            error!("Jira accepted the v3 create but its response could not be read, so the created issue has no key here: {error}");
-        })?;
+        let created: V3CreatedIssue = read_accepted(response).await?;
         info!("Created Jira v3 issue {}", preview(&created.key));
 
         Ok(created)
@@ -482,10 +506,10 @@ impl<'a> JiraV3<'a> {
     /// smaller. Jira answers the `POST`, and then the response body is read; if
     /// that read fails, **the comment is on the issue and this returns `Err`**,
     /// having lost the [`V3Comment`] -- the `id` included, which is the only
-    /// handle any later call can address the comment by. The error does not say
-    /// which side of the write it happened on, so **do not retry**: a retry
-    /// posts the comment twice, and unlike an issue there is no label to find it
-    /// by afterwards. A caller that needs to recognize its own comment on a
+    /// handle any later call can address the comment by. The error says that the
+    /// write was accepted and carries the success status. **Do not retry it**: a
+    /// retry posts the comment twice, and unlike an issue there is no label to
+    /// find it by afterwards. A caller that needs to recognize its own comment on a
     /// later pass puts a deterministic marker in the body and scans the comment
     /// list with [`get_comments`](Self::get_comments) rather than trusting this
     /// return value.
@@ -511,9 +535,9 @@ impl<'a> JiraV3<'a> {
     /// [`AtlassianError::Validation`] if the body cannot be written, before any
     /// request is made. Otherwise whatever the transport returns. A rejected
     /// request posted nothing; a 2xx whose body cannot be read did post, and
-    /// returns an error indistinguishable from the first kind. See *the one
-    /// failure this cannot report cleanly* above: the comment id is gone, the
-    /// `ERROR` line is the only record, and a retry posts a duplicate.
+    /// returns an error that carries that 2xx. See *the one failure this cannot
+    /// report cleanly* above: the comment id is gone, and a retry posts a
+    /// duplicate.
     pub async fn add_comment(
         &self,
         issue_key: &str,
@@ -534,9 +558,7 @@ impl<'a> JiraV3<'a> {
             )
             .await?;
 
-        let created: V3Comment = response.json().await.inspect_err(|error| {
-            error!("Jira accepted the v3 comment but its response could not be read, so the posted comment has no id here: {error}");
-        })?;
+        let created: V3Comment = read_accepted(response).await?;
         debug!("Added Jira v3 comment {}", preview(&created.id));
 
         Ok(created)
@@ -589,7 +611,7 @@ impl<'a> JiraV3<'a> {
             request = request.query(&params);
         }
 
-        let page: V3CommentPage = self.transport.send(request).await?.json().await?;
+        let page: V3CommentPage = self.transport.fetch_page(request).await?;
         if page.total_disagrees() {
             warn!(
                 comments = page.comments.len(),
@@ -1100,7 +1122,7 @@ mod tests {
     // ------------------------------------------------- the write gate, per path
 
     /// A document this crate could never have built: `version` 9, and a
-    /// `mediaSingle` node it deliberately does not model.
+    /// `mediaSingle` node without the picture it has to hold.
     ///
     /// [`AdfDocument::validate`] rejects both, so no typed write path can emit
     /// it -- which is what makes it the right probe for a hole *around* the
@@ -1162,8 +1184,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_unmodelled_adf_node_is_refused_on_every_v3_write_path() {
-        // `mediaSingle` is one of the node types this crate deliberately does
-        // not model, so that a human-edited description survives a read intact.
+        // A `mediaSingle` without its picture is not one this crate can write, so
+        // it is kept as it came and a human-edited description survives a read.
         // The document below therefore *parses*, which is the point -- and it is
         // exactly what must never reach a request body, because emitting it
         // serializes an arbitrary caller-supplied value as JSON structure.
@@ -1269,10 +1291,8 @@ mod tests {
         // The documented residual, pinned as behaviour: the POST succeeded, so
         // the issue exists, and its key went with the response. Nothing goes
         // looking for it -- a recovering GET here would be the v2 shape this
-        // module exists to avoid -- so the `ERROR` line is the only record, and
-        // the returned error is indistinguishable from a create that never
-        // happened. Every "do not retry, recover by label" sentence in the
-        // rustdoc is only true while all three of those hold.
+        // module exists to avoid -- so the error and the `ERROR` line are the
+        // only record that the issue was made.
         const ECHOED: &str = "field-value-echoed-back-by-jira";
 
         let (result, log) = capture_async(async {
@@ -1296,9 +1316,11 @@ mod tests {
             "the unreadable response leaked into the error: {error}"
         );
         assert!(
-            log.contains("the created issue has no key here"),
-            "the only record of the lost key is missing: {log}"
+            log.contains("accepted a write with HTTP 201"),
+            "the record of the lost key is missing: {log}"
         );
+        assert_eq!(error.status_code(), Some(201));
+        assert!(!error.is_retryable());
         assert!(!log.contains(ECHOED), "log was: {log}");
     }
 
@@ -1328,9 +1350,11 @@ mod tests {
             "the unreadable response leaked into the error: {error}"
         );
         assert!(
-            log.contains("the posted comment has no id here"),
-            "the only record of the lost comment id is missing: {log}"
+            log.contains("accepted a write with HTTP 201"),
+            "the record of the lost comment id is missing: {log}"
         );
+        assert_eq!(error.status_code(), Some(201));
+        assert!(!error.is_retryable());
         assert!(!log.contains(ECHOED), "log was: {log}");
     }
 

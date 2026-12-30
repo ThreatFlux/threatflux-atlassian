@@ -1,17 +1,18 @@
 //! A deliberately thin model of paginated project search.
 //!
-//! `GET /rest/api/3/project/search` replaces the removed non-paginated project
-//! listing. Nothing in this workspace resolves projects as part of its normal
-//! work — a project key arrives from configuration and goes straight into a
-//! query — so this models one page and stops there. There is no cursor and no
-//! iteration helper: the use it exists for is a preflight that asks whether a
-//! configured key names a project that the credentials can see, which is
-//! answered by the first page or not at all.
+//! `GET /rest/api/3/project/search` replaces the deprecated non-paginated project
+//! listing, and [`search_projects`](crate::AtlassianClient::search_projects) sends
+//! it. This models one page. A caller that wants every project calls
+//! [`get_projects`](crate::AtlassianClient::get_projects), which walks the pages;
+//! one that asks whether a configured key names a visible project is answered by
+//! the first page or not at all.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+
+use crate::rest::{next_offset, starts_too_early, Page};
 
 /// A project, as both a search result and an issue's `project` field.
 ///
@@ -75,7 +76,21 @@ pub struct ProjectSearchPage {
     pub max_results: Option<u64>,
 }
 
+impl Page for ProjectSearchPage {
+    fn is_stuck(&self, sent: &dyn Fn(&str) -> Option<String>) -> bool {
+        starts_too_early(self.start_at, self.values.len(), sent("startAt"))
+    }
+}
+
 impl ProjectSearchPage {
+    /// The offset of the next page, or `None` on the last one.
+    ///
+    /// Computed from what this page carried rather than from the page size asked
+    /// for, because Jira may serve fewer. An empty page ends the walk.
+    pub fn next_start_at(&self) -> Option<u64> {
+        next_offset(self.start_at, self.values.len(), self.total, self.is_last)
+    }
+
     /// The project on this page whose key is `key`, if one is.
     ///
     /// Compared case-insensitively over ASCII: Jira normalizes project keys to

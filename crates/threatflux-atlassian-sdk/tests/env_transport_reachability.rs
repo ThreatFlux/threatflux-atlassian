@@ -35,9 +35,10 @@ const HTTPS_TENANT: &str = "https://example.atlassian.net";
 /// relaxes certificate verification, and the configuration layer no longer reads
 /// the variable at all. See
 /// [`a_trust_anchor_is_not_installable_from_the_environment`].
-const LITERAL_ENV_VARS: [&str; 7] = [
+const LITERAL_ENV_VARS: [&str; 8] = [
     "ENV_FILE_ENCRYPTED",
     "ENV_FILE_ENCRYPTED_PATH",
+    "JIRA_AUTH_SCHEME",
     "JIRA_HOST_POLICY",
     "JIRA_MAX_RETRIES",
     "JIRA_TIMEOUT",

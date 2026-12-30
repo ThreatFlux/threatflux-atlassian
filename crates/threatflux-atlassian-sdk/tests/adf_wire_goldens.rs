@@ -1,4 +1,4 @@
-//! Four named ADF goldens, asserted against the bytes that reach the server.
+//! Six named ADF goldens, asserted against the bytes that reach the server.
 //!
 //! An ADF document is a tree, and every interesting property of it -- whether a
 //! line break became a `hardBreak` or a paragraph split, whether an empty
@@ -18,7 +18,9 @@
 //! | [`golden_multiline_hard_breaks`] | A single newline inside a paragraph is a `hardBreak` node, and `\r\n` never reaches the wire |
 //! | [`golden_multi_paragraph`] | A run of blank lines is one paragraph break, and every write path normalizes identically |
 //! | [`golden_absent_description`] | `None` emits **no `description` key at all** -- never `"description": null`, and never an empty document |
-//! | [`golden_unknown_round_trip`] | `to_value(from_value(x)) == x` over `table` and `mediaSingle`, and that such a document is refused on every write |
+//! | [`golden_unknown_round_trip`] | `to_value(from_value(x)) == x` over `layoutSection` and `extension`, and that such a document is refused on every write |
+//! | [`golden_table_and_picture`] | A `table` and a `mediaSingle` read from Jira are typed, keep the attributes this crate has no field for, and can be written back |
+//! | [`golden_rich_comment`] | A comment built from the constructors, with a mention and a table in it, is the JSON Jira documents |
 //!
 //! # What is not asserted here
 //!
@@ -30,7 +32,10 @@
 //! survives the trip to the wire.
 
 use serde_json::{json, Value};
-use threatflux_atlassian_sdk::adf::{AdfBlock, AdfDocument, AdfInline, RichText};
+use threatflux_atlassian_sdk::adf::{
+    AdfBlock, AdfDocument, AdfInline, AdfMark, AdfMention, AdfPanelType, AdfStatusColor, AdfTable,
+    AdfTableCell, AdfTableLayout, AdfTableRow, RichText,
+};
 use threatflux_atlassian_sdk::v3::{
     V3AddCommentRequest, V3CreateIssueFields, V3NamedRef, V3ProjectRef,
 };
@@ -126,12 +131,13 @@ fn golden_absent_description() -> Value {
 
 /// **Golden 4** -- a real Jira description this crate models only in part.
 ///
-/// `table` and `mediaSingle` have no variant here and never will have one for
-/// every node Atlassian ships, so they are parsed into the `Unknown` escape
-/// hatch and re-emitted verbatim. The paragraph either side of them is modelled,
-/// which is the case that matters: a document is a *mixture*, and a round trip
-/// that preserved the unmodelled nodes by refusing to parse the modelled ones
-/// would be useless.
+/// `layoutSection` and `extension` have no variant here, and there will never be
+/// one for every node Atlassian ships, so they are parsed into the `Unknown`
+/// escape hatch and re-emitted verbatim. The paragraph either side of them is
+/// modelled, which is the case that matters: a document is a *mixture*, and a
+/// round trip that preserved the unmodelled nodes by refusing to parse the
+/// modelled ones would be useless. For the same reason the `layoutSection` holds
+/// a `table`: a node this crate does model has to survive inside one it does not.
 ///
 /// Every shape here is one Jira actually emits. In particular there is no empty
 /// `content` array and no empty `marks` array on a modelled node -- those two are
@@ -139,6 +145,76 @@ fn golden_absent_description() -> Value {
 /// `{"type":"paragraph"}`), so including one would fail this golden for a reason
 /// that has nothing to do with `Unknown`.
 fn golden_unknown_round_trip() -> Value {
+    json!({
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [{"type": "text", "text": "Impact"}]
+            },
+            {
+                "type": "layoutSection",
+                "marks": [{"type": "breakout", "attrs": {"mode": "wide"}}],
+                "content": [
+                    {
+                        "type": "layoutColumn",
+                        "attrs": {"width": 66.66},
+                        "content": [{
+                            "type": "table",
+                            "attrs": {"layout": "default", "localId": "t-1"},
+                            "content": [{
+                                "type": "tableRow",
+                                "content": [{
+                                    "type": "tableCell",
+                                    "attrs": {"colwidth": [220]},
+                                    "content": [{"type": "paragraph"}]
+                                }]
+                            }]
+                        }]
+                    },
+                    {
+                        "type": "layoutColumn",
+                        "attrs": {"width": 33.33},
+                        "content": [{"type": "paragraph"}]
+                    }
+                ]
+            },
+            {
+                "type": "extension",
+                "attrs": {
+                    "extensionType": "com.example.macro",
+                    "extensionKey": "chart",
+                    "parameters": {"rows": 3, "title": null},
+                    "layout": "default"
+                }
+            },
+            {
+                "type": "paragraph",
+                "content": [
+                    {"type": "text", "text": "see "},
+                    {
+                        "type": "text",
+                        "text": "the advisory",
+                        "marks": [{
+                            "type": "link",
+                            "attrs": {"href": "https://example.test/advisories/GHSA-0000-1111-2222"}
+                        }]
+                    }
+                ]
+            }
+        ]
+    })
+}
+
+/// **Golden 5** -- a table and a picture, as Jira returns them.
+///
+/// These two were unmodelled before this crate could write them, and were
+/// covered by golden 4. They keep the same promise now that they are typed. The
+/// `localId`, the `valign` and the `occurrenceKey` are here because no field
+/// holds them, `62.5` beside `1200` because a number has to come back in the
+/// form it had, and the `hardBreak` because a table holds ordinary paragraphs.
+fn golden_table_and_picture() -> Value {
     json!({
         "type": "doc",
         "version": 1,
@@ -163,10 +239,20 @@ fn golden_unknown_round_trip() -> Value {
                         },
                         {
                             "type": "tableCell",
-                            "attrs": {"colspan": 1, "rowspan": 1, "colwidth": [220]},
+                            "attrs": {
+                                "colspan": 1,
+                                "rowspan": 1,
+                                "colwidth": [220],
+                                "background": "#deebff",
+                                "valign": "middle"
+                            },
                             "content": [{
                                 "type": "paragraph",
-                                "content": [{"type": "text", "text": "openssl"}]
+                                "content": [
+                                    {"type": "text", "text": "openssl"},
+                                    {"type": "hardBreak"},
+                                    {"type": "text", "text": "libssl"}
+                                ]
                             }]
                         }
                     ]
@@ -181,24 +267,87 @@ fn golden_unknown_round_trip() -> Value {
                         "id": "b1c2d3e4",
                         "type": "file",
                         "collection": "contentId-10077",
+                        "occurrenceKey": "o-1",
                         "width": 1200,
                         "height": 630
                     }
                 }]
-            },
+            }
+        ]
+    })
+}
+
+/// **Golden 6** -- a comment that names somebody and shows them a table.
+///
+/// The two nodes a comment most often needs beyond plain text, plus a panel and
+/// a coloured label, written out by hand from Atlassian's documentation rather
+/// than taken from what this crate produces.
+fn golden_rich_comment() -> Value {
+    json!({
+        "type": "doc",
+        "version": 1,
+        "content": [
             {
                 "type": "paragraph",
                 "content": [
-                    {"type": "text", "text": "see "},
                     {
-                        "type": "text",
-                        "text": "the advisory",
-                        "marks": [{
-                            "type": "link",
-                            "attrs": {"href": "https://example.test/advisories/GHSA-0000-1111-2222"}
-                        }]
+                        "type": "mention",
+                        "attrs": {"id": "5b10ac8d82e05b22cc7d4ef5", "text": "@Mia"}
+                    },
+                    {"type": "text", "text": " two packages are still "},
+                    {"type": "status", "attrs": {"text": "OPEN", "color": "red"}}
+                ]
+            },
+            {
+                "type": "table",
+                "attrs": {"layout": "wide"},
+                "content": [
+                    {
+                        "type": "tableRow",
+                        "content": [
+                            {"type": "tableHeader", "content": [{
+                                "type": "paragraph",
+                                "content": [{"type": "text", "text": "Package"}]
+                            }]},
+                            {"type": "tableHeader", "content": [{
+                                "type": "paragraph",
+                                "content": [{"type": "text", "text": "Fixed in"}]
+                            }]}
+                        ]
+                    },
+                    {
+                        "type": "tableRow",
+                        "content": [
+                            {"type": "tableCell", "content": [{
+                                "type": "paragraph",
+                                "content": [{"type": "text", "text": "openssl"}]
+                            }]},
+                            {
+                                "type": "tableCell",
+                                "attrs": {"background": "#e3fcef"},
+                                "content": [{
+                                    "type": "paragraph",
+                                    "content": [{
+                                        "type": "text",
+                                        "text": "3.0.16",
+                                        "marks": [{
+                                            "type": "textColor",
+                                            "attrs": {"color": "#006644"}
+                                        }]
+                                    }]
+                                }]
+                            }
+                        ]
                     }
                 ]
+            },
+            {
+                "type": "panel",
+                "attrs": {"panelType": "warning"},
+                "content": [{
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": "Patch before Friday."}]
+                }]
             }
         ]
     })
@@ -488,12 +637,12 @@ async fn an_empty_or_whitespace_description_is_still_a_description_here() {
 // Golden 4 -- the lossless `Unknown` round trip.
 // ---------------------------------------------------------------------------
 
-/// `to_value(from_value(x)) == x` over a document holding `table` and
-/// `mediaSingle`.
+/// `to_value(from_value(x)) == x` over a document holding `layoutSection` and
+/// `extension`.
 ///
-/// This is the property that makes a read-modify-write safe. Without it, reading
-/// an issue whose description contains a table, changing one paragraph and
-/// writing it back destroys the table -- and nothing in the process reports an
+/// This is the property that makes a read safe to hold on to. Without it, reading
+/// an issue whose description contains a macro, changing one paragraph and
+/// serializing it again destroys the macro -- and nothing in the process reports an
 /// error, because a closed enum that rejected the node would have failed the
 /// read instead, and a catch-all that re-emitted `{"type":"unsupported"}` would
 /// have succeeded at writing rubbish.
@@ -638,4 +787,115 @@ async fn a_fully_modelled_document_is_written_unchanged() {
         &body_of(&updated)["fields"]["description"],
         &serde_json::to_value(&document).expect("the document serializes"),
     );
+}
+
+// ---------------------------------------------------------------------------
+// Golden 5 -- a table and a picture that came from Jira.
+// ---------------------------------------------------------------------------
+
+/// Reading a table and writing it back changes nothing but what was edited.
+///
+/// The read-modify-write this crate used to refuse: the description comes from a
+/// `GET`, one paragraph is added, and the table and the picture go back out with
+/// every attribute they arrived with.
+#[tokio::test]
+async fn a_table_read_from_jira_can_be_written_back_with_an_edit_beside_it() {
+    let mock = JiraMock::start().await;
+    mock.stub(
+        "GET",
+        UPDATE_PATH,
+        Step::json(
+            200,
+            &json!({"id": "10077", "key": ISSUE, "fields": {
+                "summary": "Upgrade openssl",
+                "description": golden_table_and_picture()
+            }}),
+        ),
+    )
+    .await;
+    mock.stub("PUT", UPDATE_PATH, Step::status(204)).await;
+    let client = client_for(&mock);
+
+    let issue = client.v3().get_issue(ISSUE).await.expect("the read works");
+    let Some(RichText::Adf(document)) = issue.fields.description else {
+        panic!("the description is a document");
+    };
+    assert_eq!(
+        serde_json::to_value(&document).expect("the document serializes"),
+        golden_table_and_picture(),
+        "the round trip is exact, not merely semantically equal"
+    );
+    assert!(matches!(document.content[1], AdfBlock::Table(_)));
+    assert!(matches!(document.content[2], AdfBlock::MediaSingle(_)));
+
+    client
+        .v3()
+        .update_issue_description(
+            ISSUE,
+            document.with_block(AdfBlock::paragraph_text("Checked again.")),
+        )
+        .await
+        .expect("a document with a table in it is written");
+
+    let mut expected = golden_table_and_picture();
+    expected["content"]
+        .as_array_mut()
+        .expect("the golden has content")
+        .push(json!({
+            "type": "paragraph",
+            "content": [{"type": "text", "text": "Checked again."}]
+        }));
+    let updated = only_request(&mock, "PUT", UPDATE_PATH).await;
+    assert_json_eq(&body_of(&updated)["fields"]["description"], &expected);
+}
+
+// ---------------------------------------------------------------------------
+// Golden 6 -- a comment built from the constructors.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_comment_with_a_mention_and_a_table_reaches_the_wire_as_adf() {
+    let mock = JiraMock::start().await;
+    mock.stub(
+        "POST",
+        COMMENT_PATH,
+        Step::json(201, &json!({"id": "10100"})),
+    )
+    .await;
+
+    let body = AdfDocument::new([
+        AdfBlock::paragraph([
+            AdfMention::new("5b10ac8d82e05b22cc7d4ef5")
+                .with_text("@Mia")
+                .into(),
+            AdfInline::text(" two packages are still "),
+            AdfInline::status("OPEN", AdfStatusColor::Red),
+        ]),
+        AdfTable::new([
+            AdfTableRow::header_text(["Package", "Fixed in"]),
+            AdfTableRow::new([
+                AdfTableCell::text("openssl"),
+                AdfTableCell::new([AdfBlock::paragraph([AdfInline::text_with_marks(
+                    "3.0.16",
+                    [AdfMark::text_color("#006644")],
+                )])])
+                .with_background("#e3fcef"),
+            ]),
+        ])
+        .with_layout(AdfTableLayout::Wide)
+        .into(),
+        AdfBlock::panel(
+            AdfPanelType::Warning,
+            [AdfBlock::paragraph_text("Patch before Friday.")],
+        ),
+    ]);
+
+    client_for(&mock)
+        .v3()
+        .add_comment(ISSUE, V3AddCommentRequest::new(body))
+        .await
+        .expect("the comment posts");
+
+    let posted = only_request(&mock, "POST", COMMENT_PATH).await;
+    assert_json_eq(&body_of(&posted)["body"], &golden_rich_comment());
 }

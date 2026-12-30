@@ -51,9 +51,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => println!("❌ Error getting user info: {e}"),
     }
 
-    // Compatibility example only: this helper uses deprecated GET /rest/api/2/project.
-    println!("\n3. Legacy project listing (not recommended for new integrations)...");
-    println!("⚠️  Use paginated GET /rest/api/2/project/search in new implementation work.");
+    // Example 3: List projects. This walks every page; search_projects reads one.
+    println!("\n3. Listing projects...");
     match client.get_projects().await {
         Ok(projects) => {
             println!("✅ Found {} projects:", projects.len());
@@ -83,10 +82,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Compatibility example only: search_issues uses GET /rest/api/2/search,
-    // which Atlassian marks as currently being removed.
-    println!("\n5. Legacy JQL search (not recommended for new integrations)...");
-    println!("⚠️  Use enhanced GET or POST /rest/api/2/search/jql in new implementation work.");
+    // Example 5: Search by offset. search_jql and search_cursor page by token and
+    // skip the count request this makes when more issues match than it returns.
+    println!("\n5. Searching with JQL...");
     let jql = "created >= -7d ORDER BY created DESC";
     match client.search_issues(jql, 0, 5).await {
         Ok(results) => {
@@ -103,8 +101,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Example 6: Get specific issue (like Python get_issue)
     println!("\n6. Getting specific issue details...");
-    // This repeats the retained legacy search helper to select a demonstration issue.
-    if let Ok(results) = client.search_issues("ORDER BY created DESC", 0, 1).await {
+    // Jira refuses a query with no restriction, so ORDER BY alone is not enough.
+    if let Ok(results) = client.search_issues(jql, 0, 1).await {
         if let Some(issue) = results.issues.first() {
             let issue_key = &issue.key;
             println!("Getting details for issue: {issue_key}");

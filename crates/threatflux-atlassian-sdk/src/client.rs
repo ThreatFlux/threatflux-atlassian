@@ -3,21 +3,24 @@
 //! This module provides the main `AtlassianClient` for interacting with Jira APIs,
 //! including authentication, ticket operations, and project management.
 
-use crate::config::AtlassianConfig;
+use crate::agile::JiraSoftware;
+use crate::config::{AtlassianConfig, AuthScheme};
+use crate::confluence::Confluence;
 use crate::error::{
     map_error_response, AtlassianError, DiagnosticsPolicy, FailureContext, FailureShape, Result,
 };
-use crate::jql::JqlBuilder;
+use crate::rest::read_accepted;
 use crate::retry::read_retry_delay;
-use crate::secret::zeroize_string;
+use crate::secret::{zeroize_string, SecretString};
+use crate::service_management::ServiceManagement;
 use crate::types::{
-    CreateIssueRequest, IssueSearchResult, IssueTransition, IssueTransitionsResponse, JiraField,
-    JiraIssue, JiraUser, Project, UpdateIssueRequest,
+    CreateIssueRequest, IssueTransition, IssueTransitionsResponse, JiraField, JiraIssue, JiraUser,
+    Project, UpdateIssueRequest,
 };
 use crate::v3::JiraV3;
 use base64::prelude::*;
-use reqwest::header::HeaderValue;
-use reqwest::{multipart, Certificate, Client, ClientBuilder, Method, Response};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
+use reqwest::{multipart, redirect, retry, Certificate, Client, ClientBuilder, Method, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -31,6 +34,12 @@ use url::Url;
 struct CreateIssueResponse {
     key: String,
 }
+
+/// First path segment of every Confluence route.
+const CONFLUENCE_CONTEXT: &str = "wiki";
+
+/// How many redirects a read follows before it gives up.
+const MAX_REDIRECTS: usize = 5;
 
 /// Longest prefix of a caller-supplied value that may reach a log line.
 const PREVIEW_LIMIT: usize = 48;
@@ -92,22 +101,20 @@ pub(crate) struct TransportRequest<'a> {
     method: Method,
     segments: &'a [&'a str],
     idempotency: Idempotency,
-    query: Option<&'a HashMap<String, String>>,
+    query: Vec<(&'a str, &'a str)>,
+    headers: HeaderMap,
     payload: Payload<'a>,
 }
 
 impl<'a> TransportRequest<'a> {
     /// Describe a request to the API path formed by `segments`.
-    pub(crate) const fn new(
-        method: Method,
-        segments: &'a [&'a str],
-        idempotency: Idempotency,
-    ) -> Self {
+    pub(crate) fn new(method: Method, segments: &'a [&'a str], idempotency: Idempotency) -> Self {
         Self {
             method,
             segments,
             idempotency,
-            query: None,
+            query: Vec::new(),
+            headers: HeaderMap::new(),
             payload: Payload::Empty,
         }
     }
@@ -125,8 +132,46 @@ impl<'a> TransportRequest<'a> {
     }
 
     /// Attach query parameters, which reqwest percent-encodes.
-    pub(crate) const fn query(mut self, params: &'a HashMap<String, String>) -> Self {
-        self.query = Some(params);
+    pub(crate) fn query(mut self, params: &'a HashMap<String, String>) -> Self {
+        self.query.extend(
+            params
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        );
+        self
+    }
+
+    /// Attach query parameters in order, where a name may repeat.
+    pub(crate) fn pairs<N: AsRef<str>, V: AsRef<str>>(mut self, params: &'a [(N, V)]) -> Self {
+        self.query.extend(
+            params
+                .iter()
+                .map(|(name, value)| (name.as_ref(), value.as_ref())),
+        );
+        self
+    }
+
+    /// Looks up the text this request sends under a name, in its query or in its JSON
+    /// body. It outlives the request, which sending uses up.
+    pub(crate) fn sent(&self) -> impl Fn(&str) -> Option<String> + use<'a> {
+        let query = self.query.clone();
+        let body = match self.payload {
+            Payload::Json(body) => Some(body),
+            Payload::Empty | Payload::Multipart(_) => None,
+        };
+        move |name| {
+            query
+                .iter()
+                .find(|(sent, _)| *sent == name)
+                .map(|(_, value)| *value)
+                .or_else(|| body?.get(name)?.as_str())
+                .map(str::to_owned)
+        }
+    }
+
+    /// Attach request headers beyond the ones the transport sets itself.
+    pub(crate) fn headers(mut self, headers: HeaderMap) -> Self {
+        self.headers = headers;
         self
     }
 
@@ -142,17 +187,28 @@ impl<'a> TransportRequest<'a> {
 /// URL, applies credentials, and maps a failure response onto [`AtlassianError`].
 #[derive(Debug, Clone)]
 pub(crate) struct Transport {
+    /// Sends everything that is not a plain read. It follows no redirect.
     client: Client,
+    /// Sends plain reads, and follows a redirect to a download.
+    reader: Client,
     config: AtlassianConfig,
     diagnostics: DiagnosticsPolicy,
 }
 
 impl Transport {
-    /// Build the HTTP client described by `config`.
-    fn new(config: AtlassianConfig) -> Result<Self> {
+    /// The configuration this transport was built from.
+    pub(crate) const fn config(&self) -> &AtlassianConfig {
+        &self.config
+    }
+
+    /// The settings both HTTP clients share.
+    fn client_builder(config: &AtlassianConfig) -> Result<ClientBuilder> {
         let mut client_builder = ClientBuilder::new()
             .timeout(config.timeout)
             .user_agent(&config.user_agent)
+            // Following a redirect would name the first address, query included, to
+            // whichever host comes next.
+            .referer(false)
             .no_proxy();
 
         // Certificate verification is a property of a TLS handshake, so relaxing
@@ -182,18 +238,57 @@ impl Transport {
             }
         }
 
-        let client = client_builder
-            .build()
-            .map_err(|e| AtlassianError::config(format!("Failed to create HTTP client: {e}")))?;
+        Ok(client_builder)
+    }
+
+    /// Where a read may be redirected: anywhere, as long as it stays encrypted.
+    ///
+    /// Confluence serves a download from another host that way. reqwest drops the
+    /// `Authorization` header when the host changes.
+    fn read_redirects() -> redirect::Policy {
+        redirect::Policy::custom(|attempt| {
+            let was_encrypted = attempt
+                .previous()
+                .last()
+                .is_some_and(|url| url.scheme() == "https");
+            if attempt.previous().len() > MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if was_encrypted && attempt.url().scheme() != "https" {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        })
+    }
+
+    /// Build the HTTP clients described by `config`.
+    fn new(config: AtlassianConfig) -> Result<Self> {
+        let client_builder = Self::client_builder(&config)?;
+        let build = |builder: ClientBuilder| {
+            builder
+                .build()
+                .map_err(|e| AtlassianError::config(format!("Failed to create HTTP client: {e}")))
+        };
+        // A redirected write is worse than a failed one: a 302 turns a POST into a
+        // GET that succeeds without having changed anything, and a 307 carries the
+        // body to a host that no policy checked.
+        // Sends each request once: a retry is this crate's decision, and never of a write.
+        let client = build(
+            client_builder
+                .redirect(redirect::Policy::none())
+                .retry(retry::never()),
+        )?;
+        let reader = build(Self::client_builder(&config)?.redirect(Self::read_redirects()))?;
 
         Ok(Self {
             client,
+            reader,
             config,
             diagnostics: DiagnosticsPolicy::default(),
         })
     }
 
-    /// Build the `Authorization: Basic` header for the configured credentials.
+    /// Build the `Authorization` header for the configured credentials.
     ///
     /// The returned value is marked sensitive, which is what keeps reqwest and
     /// hyper from printing it in their own `Debug` output and error text — a
@@ -202,20 +297,26 @@ impl Transport {
     /// encoding and which no amount of redaction on [`crate::SecretString`]
     /// reaches once base64 has been applied to it.
     fn authorization_header(&self) -> Result<HeaderValue> {
-        let mut credentials = format!(
-            "{}:{}",
-            self.config.username,
-            self.config.api_token.expose_secret()
-        );
-        let mut encoded = BASE64_STANDARD.encode(&credentials);
-        zeroize_string(&mut credentials);
+        let mut rendered = match self.config.auth_scheme {
+            AuthScheme::Basic => {
+                let mut credentials = format!(
+                    "{}:{}",
+                    self.config.username,
+                    self.config.api_token.expose_secret()
+                );
+                let mut encoded = BASE64_STANDARD.encode(&credentials);
+                zeroize_string(&mut credentials);
 
-        let mut rendered = format!("Basic {encoded}");
-        zeroize_string(&mut encoded);
+                let rendered = format!("Basic {encoded}");
+                zeroize_string(&mut encoded);
+                rendered
+            }
+            AuthScheme::Bearer => format!("Bearer {}", self.config.api_token.expose_secret()),
+        };
 
-        // Base64 emits only header-safe ASCII, so this cannot fail for any
-        // username or token; it is mapped rather than unwrapped so that no
-        // credential can reach a panic payload.
+        // Base64 emits only header-safe ASCII, so only a malformed bearer token can
+        // fail here; it is mapped rather than unwrapped so that no credential can
+        // reach a panic payload.
         let header = HeaderValue::from_str(&rendered);
         zeroize_string(&mut rendered);
 
@@ -254,10 +355,30 @@ impl Transport {
             path.pop_if_empty();
             path.extend(segments);
         }
+        if segments.first() == Some(&CONFLUENCE_CONTEXT) {
+            Self::address_confluence(&mut url);
+        }
 
         self.config.host_policy.check_destination(&url)?;
 
         Ok(url)
+    }
+
+    /// Switch a gateway URL from the Jira product to the Confluence one.
+    ///
+    /// Atlassian's gateway serves each product below its own prefix,
+    /// `/ex/jira/{cloudId}` and `/ex/confluence/{cloudId}`, while a site URL serves
+    /// both from its root. One configured base therefore reaches both products only
+    /// if the prefix follows the request. Any other URL is left as it is.
+    fn address_confluence(url: &mut Url) {
+        const JIRA_PREFIX: &str = "/ex/jira/";
+        if url.host_str() != Some(AtlassianConfig::GATEWAY_HOST) {
+            return;
+        }
+        if let Some(rest) = url.path().strip_prefix(JIRA_PREFIX) {
+            let path = format!("/ex/confluence/{rest}");
+            url.set_path(&path);
+        }
     }
 
     /// Reject the segments `Url` would silently rewrite rather than encode.
@@ -311,14 +432,29 @@ impl Transport {
             request.idempotency()
         );
 
-        let mut builder = self
-            .client
+        // A header or a body the caller added could be meant for this host alone, and
+        // reqwest would take it along to another one.
+        let follows_redirects = request.method == Method::GET
+            && matches!(request.payload, Payload::Empty)
+            && request.headers.keys().all(|name| name == ACCEPT);
+        let client = if follows_redirects {
+            &self.reader
+        } else {
+            &self.client
+        };
+
+        let mut builder = client
             .request(request.method, url)
             .header("Authorization", self.authorization_header()?)
             .header("Accept", "application/json");
 
-        if let Some(params) = request.query {
-            builder = builder.query(params);
+        if !request.query.is_empty() {
+            builder = builder.query(&request.query);
+        }
+        if !request.headers.is_empty() {
+            // Replaces a name the request already carries, `Accept` above all, so a
+            // download can ask for something other than JSON.
+            builder = builder.headers(request.headers);
         }
 
         builder = match request.payload {
@@ -419,6 +555,30 @@ impl AtlassianClient {
         self
     }
 
+    /// Replace the credential with a bearer token.
+    ///
+    /// For an OAuth access token, which expires within the hour: refresh it with
+    /// [`AuthManager`](crate::AuthManager) and hand the new one to the client. The
+    /// client switches to [`AuthScheme::Bearer`] if it was not using it already.
+    ///
+    /// # Example
+    /// ```rust,no_run
+    /// use threatflux_atlassian_sdk::{AtlassianClient, AuthManager};
+    ///
+    /// # async fn example(client: AtlassianClient, auth: AuthManager)
+    /// #     -> threatflux_atlassian_sdk::Result<()> {
+    /// let token = auth.refresh_token().await?;
+    /// let client = client.with_bearer_token(token.access_token);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_bearer_token(mut self, token: impl Into<SecretString>) -> Self {
+        self.transport.config.auth_scheme = AuthScheme::Bearer;
+        self.transport.config.api_token = token.into();
+        self
+    }
+
     /// The response-diagnostics policy in force for this client.
     pub const fn diagnostics(&self) -> DiagnosticsPolicy {
         self.transport.diagnostics
@@ -460,6 +620,31 @@ impl AtlassianClient {
     #[must_use]
     pub const fn v3(&self) -> JiraV3<'_> {
         JiraV3::new(&self.transport)
+    }
+
+    /// The Jira Software endpoints: boards, sprints, epics and backlogs.
+    ///
+    /// See [`crate::agile`].
+    #[must_use]
+    pub const fn agile(&self) -> JiraSoftware<'_> {
+        JiraSoftware::new(&self.transport)
+    }
+
+    /// The Confluence endpoints: pages, blog posts, comments, attachments and spaces.
+    ///
+    /// See [`crate::confluence`].
+    #[must_use]
+    pub const fn confluence(&self) -> Confluence<'_> {
+        Confluence::new(&self.transport)
+    }
+
+    /// The Jira Service Management endpoints: customer requests, request types,
+    /// queues and organizations.
+    ///
+    /// See [`crate::service_management`].
+    #[must_use]
+    pub const fn service_management(&self) -> ServiceManagement<'_> {
+        ServiceManagement::new(&self.transport)
     }
 
     /// Get issue by key or ID
@@ -572,7 +757,7 @@ impl AtlassianClient {
                 .json(&payload),
             )
             .await?;
-        Ok(response.json().await?)
+        read_accepted(response).await
     }
 
     /// List comments on an issue with Jira pagination.
@@ -732,7 +917,7 @@ impl AtlassianClient {
                 .multipart(form),
             )
             .await?;
-        Ok(response.json().await?)
+        read_accepted(response).await
     }
 
     /// Retrieve an issue's changelog with Jira pagination.
@@ -806,7 +991,8 @@ impl AtlassianClient {
     /// Returns an error if Jira rejects the create, or if Jira accepts it and
     /// its response cannot be read. Only the first means no issue was made: an
     /// unreadable response leaves an issue whose key nothing learned, which a
-    /// retry would duplicate, so that case is logged.
+    /// retry would duplicate. That error says so and has a success
+    /// [`status_code`](AtlassianError::status_code), and the case is logged.
     pub async fn create_issue_key(&self, request: CreateIssueRequest) -> Result<String> {
         info!("Creating new issue");
         debug!("New issue summary: {}", preview(&request.fields.summary));
@@ -825,10 +1011,7 @@ impl AtlassianClient {
             )
             .await?;
 
-        let created_issue: CreateIssueResponse =
-            response.json().await.inspect_err(|error| {
-                error!("Jira accepted the create but its response could not be read, so the created issue has no key here: {error}");
-            })?;
+        let created_issue: CreateIssueResponse = read_accepted(response).await?;
         info!("Successfully created issue: {}", created_issue.key);
 
         Ok(created_issue.key)
@@ -838,11 +1021,11 @@ impl AtlassianClient {
     ///
     /// The returned issue is the one Jira stored, with the fields it derived --
     /// id, status, project -- which the create response does not carry. That
-    /// second round trip can fail on its own, and then this returns an error for
-    /// an issue that exists. The returned error does not carry the key; the key
-    /// is logged at `ERROR` level, which is enough to find the issue by hand but
-    /// not to act on. A caller that needs the key in code uses
-    /// [`create_issue_key`](Self::create_issue_key), which cannot fail that way.
+    /// second round trip can fail on its own, and then this returns
+    /// [`AtlassianError::IssueCreatedUnread`], which carries the key of the issue
+    /// that now exists. Do not retry the create on that error. A caller that only
+    /// needs the key uses [`create_issue_key`](Self::create_issue_key), which
+    /// makes one request.
     ///
     /// # Arguments
     /// * `request` - Issue creation request with all required fields
@@ -876,82 +1059,13 @@ impl AtlassianClient {
     pub async fn create_issue(&self, request: CreateIssueRequest) -> Result<JiraIssue> {
         let issue_key = self.create_issue_key(request).await?;
 
-        self.get_issue(&issue_key).await.inspect_err(|error| {
-            error!("Issue {issue_key} was created but could not be read back: {error}");
+        self.get_issue(&issue_key).await.map_err(|cause| {
+            error!("Issue {issue_key} was created but could not be read back: {cause}");
+            AtlassianError::IssueCreatedUnread {
+                issue_key,
+                cause: Box::new(cause),
+            }
         })
-    }
-
-    /// Search for issues using JQL through Jira's legacy GET search route.
-    ///
-    /// # Upstream deprecation
-    ///
-    /// This compatibility helper calls `GET /rest/api/2/search`, which Atlassian
-    /// marks as currently being removed. It does not implement enhanced search at
-    /// `/rest/api/2/search/jql`; use an implementation of that current endpoint for
-    /// new integrations. See Atlassian's
-    /// [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/).
-    ///
-    /// # Arguments
-    /// * `jql` - Jira Query Language string
-    /// * `start_at` - Index of first result (for pagination)
-    /// * `max_results` - Maximum number of results to return
-    ///
-    /// # Example
-    /// ```rust,no_run
-    /// use threatflux_atlassian_sdk::AtlassianClient;
-    ///
-    /// # tokio_test::block_on(async {
-    /// # let client = AtlassianClient::from_env().unwrap();
-    /// let results = client.search_issues(
-    ///     "project = TEST AND status = 'To Do'",
-    ///     0,
-    ///     50
-    /// ).await.unwrap();
-    ///
-    /// for issue in results.issues {
-    ///     println!("{}: {}", issue.key, issue.fields.summary);
-    /// }
-    /// # });
-    /// ```
-    pub async fn search_issues(
-        &self,
-        jql: &str,
-        start_at: u32,
-        max_results: u32,
-    ) -> Result<IssueSearchResult> {
-        // The query is not this crate's text. A dedupe query carries the caller's
-        // label scheme, and a `summary ~` term carries whatever the event that
-        // produced it did, so the whole of it is exactly what must not land in an
-        // `info` log that a workflow publishes.
-        info!("Searching issues with a {}-character JQL query", jql.len());
-        debug!("JQL query: {}", preview(jql));
-
-        let mut params = HashMap::new();
-        params.insert("jql".to_string(), jql.to_string());
-        params.insert("startAt".to_string(), start_at.to_string());
-        params.insert("maxResults".to_string(), max_results.to_string());
-
-        let response = self
-            .transport
-            .send(
-                TransportRequest::new(
-                    Method::GET,
-                    &["rest", "api", "2", "search"],
-                    Idempotency::Safe,
-                )
-                .query(&params),
-            )
-            .await?;
-
-        let search_result: IssueSearchResult = response.json().await?;
-        info!(
-            "Found {} issues (showing {} from index {})",
-            search_result.total,
-            search_result.issues.len(),
-            search_result.start_at
-        );
-
-        Ok(search_result)
     }
 
     /// Get current user information
@@ -982,47 +1096,6 @@ impl AtlassianClient {
         debug!("Current user: {:?}", user.display_name);
 
         Ok(user)
-    }
-
-    /// Get projects through Jira's legacy non-paginated project route.
-    ///
-    /// # Upstream deprecation
-    ///
-    /// This compatibility helper calls deprecated `GET /rest/api/2/project`.
-    /// Atlassian directs new implementations to paginated
-    /// `GET /rest/api/2/project/search`, which
-    /// [`crate::search::ProjectSearchPage`] models.
-    /// See the
-    /// [project endpoint deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
-    ///
-    /// # Example
-    /// ```rust,no_run
-    /// use threatflux_atlassian_sdk::AtlassianClient;
-    ///
-    /// # tokio_test::block_on(async {
-    /// # let client = AtlassianClient::from_env().unwrap();
-    /// let projects = client.get_projects().await.unwrap();
-    /// for project in projects {
-    ///     println!("Project: {} ({})", project.name, project.key);
-    /// }
-    /// # });
-    /// ```
-    pub async fn get_projects(&self) -> Result<Vec<Project>> {
-        info!("Getting accessible projects");
-
-        let response = self
-            .transport
-            .send(TransportRequest::new(
-                Method::GET,
-                &["rest", "api", "2", "project"],
-                Idempotency::Safe,
-            ))
-            .await?;
-
-        let projects: Vec<Project> = response.json().await?;
-        info!("Retrieved {} projects", projects.len());
-
-        Ok(projects)
     }
 
     /// Get project by key or ID
@@ -1302,42 +1375,6 @@ impl AtlassianClient {
         }
     }
 
-    /// Get issues for a project through Jira's legacy GET search route.
-    ///
-    /// This compatibility helper delegates to [`Self::search_issues`] and therefore
-    /// calls the upstream-deprecated `GET /rest/api/2/search` endpoint. Use an
-    /// implementation of enhanced search at `/rest/api/2/search/jql` for new work.
-    ///
-    /// # Arguments
-    /// * `project_key` - Project key (e.g., "PROJ"), quoted and escaped into the
-    ///   generated query by [`crate::jql`]
-    /// * `limit` - Maximum number of results
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AtlassianError::Validation`] when `project_key` contains U+0000,
-    /// which JQL cannot represent.
-    ///
-    /// # Example
-    /// ```rust,no_run
-    /// use threatflux_atlassian_sdk::AtlassianClient;
-    ///
-    /// # tokio_test::block_on(async {
-    /// # let client = AtlassianClient::from_env().unwrap();
-    /// let issues = client.get_project_issues("TEST", 50).await.unwrap();
-    /// println!("Found {} issues in project TEST", issues.len());
-    /// # });
-    /// ```
-    pub async fn get_project_issues(
-        &self,
-        project_key: &str,
-        limit: u32,
-    ) -> Result<Vec<JiraIssue>> {
-        let jql = JqlBuilder::new().eq("project", project_key)?.build()?;
-        let search_result = self.search_issues(&jql, 0, limit).await?;
-        Ok(search_result.issues)
-    }
-
     /// Test connectivity and authentication
     ///
     /// # Example
@@ -1425,7 +1462,9 @@ mod tests {
     use std::time::Duration;
     use threatflux_atlassian_testkit::logs;
     use threatflux_atlassian_testkit::redaction::SecretScanner;
-    use wiremock::matchers::{body_json, body_string_contains, header, method, path, query_param};
+    use wiremock::matchers::{
+        body_json, body_partial_json, body_string_contains, header, method, path,
+    };
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn create_test_config() -> AtlassianConfig {
@@ -1617,6 +1656,34 @@ mod tests {
             .expect_err("a create response without a key cannot yield one");
 
         assert!(matches!(error, AtlassianError::Http { .. }), "{error:?}");
+        assert_eq!(error.status_code(), Some(201));
+        assert!(!error.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn a_comment_or_attachment_with_an_unreadable_reply_says_it_was_accepted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(201).set_body_string("{\"id\""))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = create_mock_client(&server);
+        let file = std::env::temp_dir().join(format!(
+            "threatflux-atlassian-unread-attachment-{}.txt",
+            std::process::id()
+        ));
+        fs::write(&file, "note").unwrap();
+
+        let comment = client.add_issue_comment("KAN-77", "body").await;
+        let attachment = client.add_issue_attachment("KAN-77", &file).await;
+        fs::remove_file(&file).unwrap();
+
+        for error in [comment, attachment].map(|outcome| outcome.expect_err("half a reply")) {
+            assert!(error.to_string().contains("accepted a write"), "{error}");
+            assert_eq!(error.status_code(), Some(201));
+            assert!(!error.is_retryable());
+        }
     }
 
     /// Read this before "fixing" the inline comment body in `transition_issue`
@@ -1703,14 +1770,12 @@ mod tests {
     }
 
     async fn mount_empty_search(server: &MockServer, expected_jql: &str) {
-        Mock::given(method("GET"))
-            .and(path("/rest/api/2/search"))
-            .and(query_param("jql", expected_jql))
+        Mock::given(method("POST"))
+            .and(path("/rest/api/2/search/jql"))
+            .and(body_partial_json(json!({ "jql": expected_jql })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "total": 0,
-                "startAt": 0,
-                "maxResults": 50,
                 "issues": [],
+                "isLast": true,
             })))
             .expect(1)
             .mount(server)
@@ -1947,6 +2012,57 @@ mod tests {
             requests[0].url.path(),
             "/rest/api/2/issue/TEST-123%2F..%2F..%2F..%2F..%2Fadmin"
         );
+    }
+
+    #[test]
+    fn test_the_gateway_switches_product_for_a_confluence_path() {
+        let gateway = transport_at("https://api.atlassian.com/ex/jira/1122-ab");
+        let url = |transport: &Transport, segments: &[&str]| {
+            transport.build_url(segments).expect("builds").to_string()
+        };
+
+        assert_eq!(
+            url(&gateway, &["wiki", "api", "v2", "pages"]),
+            "https://api.atlassian.com/ex/confluence/1122-ab/wiki/api/v2/pages"
+        );
+        assert_eq!(
+            url(&gateway, &["rest", "api", "3", "myself"]),
+            "https://api.atlassian.com/ex/jira/1122-ab/rest/api/3/myself"
+        );
+        assert_eq!(
+            url(
+                &transport_at("https://co.atlassian.net"),
+                &["wiki", "api", "v2", "pages"]
+            ),
+            "https://co.atlassian.net/wiki/api/v2/pages"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_bearer_token_replaces_the_basic_credential() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/2/myself"))
+            .and(header("authorization", "Bearer access-token-2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"accountId": "a"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = create_mock_client(&server).with_bearer_token("access-token-2");
+        client.get_myself().await.expect("the token is accepted");
+
+        let header = client
+            .transport()
+            .authorization_header()
+            .expect("a header builds");
+        assert_eq!(format!("{header:?}"), "Sensitive");
+        let error = client
+            .with_bearer_token("two\nlines")
+            .get_myself()
+            .await
+            .expect_err("not a header value");
+        assert!(!error.to_string().contains("lines"), "{error}");
     }
 
     #[tokio::test]

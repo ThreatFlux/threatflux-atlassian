@@ -9,6 +9,16 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::container::{AdfExpand, AdfNestedExpand, AdfPanel, AdfPanelType};
+use super::inline::{
+    AdfBlockCard, AdfDate, AdfEmoji, AdfInlineCard, AdfMention, AdfStatus, AdfStatusColor,
+};
+use super::lossless::lossless;
+use super::mark::{AdfColorMark, AdfSubsup, AdfSubsupType};
+use super::media::{AdfMedia, AdfMediaGroup, AdfMediaLayout, AdfMediaSingle};
+use super::table::{AdfTable, AdfTableRow};
+use super::task::{AdfDecisionItem, AdfDecisionList, AdfTaskList, AdfTaskNode};
+
 /// Keys found on a node this crate models but has no field for, kept verbatim.
 ///
 /// Every modelled node that ADF gives attributes to carries one of these, so an
@@ -166,10 +176,17 @@ impl AdfDocument {
 
 /// A block-level node.
 ///
-/// Block nodes are the children of the document root, of a `listItem` and of a
-/// `blockquote`. Splitting them from [`AdfInline`] is what makes an invalid tree
-/// -- a `hardBreak` at document top level, a `paragraph` inside a `paragraph` --
+/// Block nodes are the children of the document root and of every node that holds
+/// blocks: a `listItem`, a `blockquote`, a table cell, a `panel`, an `expand`.
+/// Each of those allows a different set, and [`AdfDocument::validate`] checks it.
+///
+/// Splitting them from [`AdfInline`] is what makes an invalid tree -- a
+/// `hardBreak` at document top level, a `paragraph` inside a `paragraph` --
 /// unrepresentable rather than merely invalid.
+///
+/// The variants from [`Table`](Self::Table) on wrap a struct of their own, which
+/// has the constructors and the `with_*` setters. Every such struct converts
+/// into an `AdfBlock` with `.into()`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[non_exhaustive]
@@ -257,13 +274,57 @@ pub enum AdfBlock {
     /// documentation](super#unmodelled-keys-survive-too).
     Rule,
 
-    /// A block node type this crate does not model, preserved verbatim.
+    /// `table` -- rows of cells.
+    #[serde(deserialize_with = "lossless")]
+    Table(AdfTable),
+
+    /// `panel` -- a coloured box that sets some blocks apart.
+    #[serde(deserialize_with = "lossless")]
+    Panel(AdfPanel),
+
+    /// `expand` -- a titled section the reader opens and closes.
     ///
-    /// This is what makes a read/write round trip lossless over the node types
-    /// real Jira descriptions contain but this crate has no variant for --
-    /// `table`, `panel`, `mediaSingle`, `expand`, and anything Atlassian adds
-    /// later. It also catches a *malformed* known node (a `heading` with no
-    /// `level`), which is the deliberate trade-off for that tolerance.
+    /// Legal at the top of a document only.
+    #[serde(deserialize_with = "lossless")]
+    Expand(AdfExpand),
+
+    /// `nestedExpand` -- the form an `expand` takes inside a table cell or
+    /// another `expand`, and legal nowhere else.
+    #[serde(deserialize_with = "lossless")]
+    NestedExpand(AdfNestedExpand),
+
+    /// `taskList` -- a checklist.
+    #[serde(deserialize_with = "lossless")]
+    TaskList(AdfTaskList),
+
+    /// `decisionList` -- decisions that were taken.
+    #[serde(deserialize_with = "lossless")]
+    DecisionList(AdfDecisionList),
+
+    /// `mediaSingle` -- one picture or file, with an optional caption.
+    #[serde(deserialize_with = "lossless")]
+    MediaSingle(AdfMediaSingle),
+
+    /// `mediaGroup` -- a row of attachments.
+    #[serde(deserialize_with = "lossless")]
+    MediaGroup(AdfMediaGroup),
+
+    /// `blockCard` -- a link shown as a box with a preview.
+    #[serde(deserialize_with = "lossless")]
+    BlockCard(AdfBlockCard),
+
+    /// A block node this crate cannot hold in a typed form, preserved verbatim.
+    ///
+    /// This is what makes a read/write round trip lossless over everything a
+    /// real Jira description contains. Three things end up here:
+    ///
+    /// - a node type with no variant: `extension`, `embedCard`, `layoutSection`,
+    ///   and anything Atlassian adds later;
+    /// - a *malformed* known node, such as a `heading` with no `level`, which is
+    ///   the deliberate trade-off for that tolerance;
+    /// - a `table`, `panel` or other struct-backed node whose typed form would
+    ///   drop a detail of the original. See the [module
+    ///   documentation](super#a-typed-read-never-costs-anything).
     ///
     /// [`AdfDocument::validate`] rejects it, so an unmodelled node can be read
     /// and echoed back but never assembled into a write by this crate.
@@ -367,6 +428,95 @@ impl AdfBlock {
         Self::Rule
     }
 
+    /// A `table` holding `rows`.
+    pub fn table(rows: impl IntoIterator<Item = AdfTableRow>) -> Self {
+        Self::Table(AdfTable::new(rows))
+    }
+
+    /// A `panel` of type `panel_type` holding `content`.
+    pub fn panel(panel_type: AdfPanelType, content: impl IntoIterator<Item = Self>) -> Self {
+        Self::Panel(AdfPanel::new(panel_type, content))
+    }
+
+    /// An `expand` titled `title` holding `content`.
+    pub fn expand(title: impl Into<String>, content: impl IntoIterator<Item = Self>) -> Self {
+        Self::Expand(AdfExpand::new(content).with_title(title))
+    }
+
+    /// A `nestedExpand` titled `title` holding `content`.
+    pub fn nested_expand(
+        title: impl Into<String>,
+        content: impl IntoIterator<Item = Self>,
+    ) -> Self {
+        Self::NestedExpand(AdfNestedExpand::new(content).with_title(title))
+    }
+
+    /// A `taskList` named `local_id` holding `items`.
+    ///
+    /// See [`AdfLocalIdAttrs::local_id`](super::AdfLocalIdAttrs::local_id) for
+    /// what the name is for.
+    pub fn task_list<I, N>(local_id: impl Into<String>, items: I) -> Self
+    where
+        I: IntoIterator<Item = N>,
+        N: Into<AdfTaskNode>,
+    {
+        Self::TaskList(AdfTaskList::new(local_id, items))
+    }
+
+    /// A `decisionList` named `local_id` holding `items`.
+    ///
+    /// See [`AdfLocalIdAttrs::local_id`](super::AdfLocalIdAttrs::local_id) for
+    /// what the name is for.
+    pub fn decision_list(
+        local_id: impl Into<String>,
+        items: impl IntoIterator<Item = AdfDecisionItem>,
+    ) -> Self {
+        Self::DecisionList(AdfDecisionList::new(local_id, items))
+    }
+
+    /// A centred `mediaSingle` holding `media`.
+    ///
+    /// Use [`AdfMediaSingle::new`] for another layout, a width or a caption.
+    pub fn media_single(media: AdfMedia) -> Self {
+        Self::MediaSingle(AdfMediaSingle::new(AdfMediaLayout::Center, media))
+    }
+
+    /// A `mediaGroup` holding `media`.
+    pub fn media_group(media: impl IntoIterator<Item = AdfMedia>) -> Self {
+        Self::MediaGroup(AdfMediaGroup::new(media))
+    }
+
+    /// A `blockCard` for `url`.
+    pub fn block_card(url: impl Into<String>) -> Self {
+        Self::BlockCard(AdfBlockCard::new(url))
+    }
+
+    /// The node's ADF `type`, for error messages.
+    ///
+    /// Fixed strings only. An [`Unknown`](Self::Unknown) node's own `type` came
+    /// from outside this crate, so it is not repeated.
+    pub(super) const fn node_name(&self) -> &'static str {
+        match self {
+            Self::Paragraph { .. } => "paragraph",
+            Self::Heading { .. } => "heading",
+            Self::BulletList { .. } => "bulletList",
+            Self::OrderedList { .. } => "orderedList",
+            Self::CodeBlock { .. } => "codeBlock",
+            Self::Blockquote { .. } => "blockquote",
+            Self::Rule => "rule",
+            Self::Table(_) => "table",
+            Self::Panel(_) => "panel",
+            Self::Expand(_) => "expand",
+            Self::NestedExpand(_) => "nestedExpand",
+            Self::TaskList(_) => "taskList",
+            Self::DecisionList(_) => "decisionList",
+            Self::MediaSingle(_) => "mediaSingle",
+            Self::MediaGroup(_) => "mediaGroup",
+            Self::BlockCard(_) => "blockCard",
+            Self::Unknown(_) => "unmodelled",
+        }
+    }
+
     fn code_content(code: String) -> Vec<AdfInline> {
         if code.is_empty() {
             Vec::new()
@@ -376,7 +526,41 @@ impl AdfBlock {
     }
 }
 
-/// An inline node: the content of a `paragraph`, a `heading` or a `codeBlock`.
+/// Lets a struct-backed node stand wherever its enum is expected.
+macro_rules! node_from {
+    ($($node:ident => $target:ident::$variant:ident,)+) => {
+        $(
+            impl From<$node> for $target {
+                fn from(node: $node) -> Self {
+                    Self::$variant(node)
+                }
+            }
+        )+
+    };
+}
+
+node_from! {
+    AdfTable => AdfBlock::Table,
+    AdfPanel => AdfBlock::Panel,
+    AdfExpand => AdfBlock::Expand,
+    AdfNestedExpand => AdfBlock::NestedExpand,
+    AdfTaskList => AdfBlock::TaskList,
+    AdfDecisionList => AdfBlock::DecisionList,
+    AdfMediaSingle => AdfBlock::MediaSingle,
+    AdfMediaGroup => AdfBlock::MediaGroup,
+    AdfBlockCard => AdfBlock::BlockCard,
+    AdfMention => AdfInline::Mention,
+    AdfEmoji => AdfInline::Emoji,
+    AdfDate => AdfInline::Date,
+    AdfStatus => AdfInline::Status,
+    AdfInlineCard => AdfInline::InlineCard,
+}
+
+/// An inline node: the content of a `paragraph`, a `heading`, a `taskItem`, a
+/// `decisionItem`, a `caption` or a `codeBlock`.
+///
+/// A `codeBlock` takes unmarked [`Text`](Self::Text) only. The others take every
+/// kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[non_exhaustive]
@@ -405,11 +589,31 @@ pub enum AdfInline {
     /// `{"text":"\n"}`) is dropped rather than echoed back.
     HardBreak,
 
-    /// An inline node type this crate does not model (`emoji`, `mention`,
-    /// `inlineCard`, `date`, `status`, ...), preserved verbatim.
+    /// `mention` -- a person named in the text, who Jira notifies.
+    #[serde(deserialize_with = "lossless")]
+    Mention(AdfMention),
+
+    /// `emoji` -- an emoji given by name.
+    #[serde(deserialize_with = "lossless")]
+    Emoji(AdfEmoji),
+
+    /// `date` -- a day, shown in each reader's own format.
+    #[serde(deserialize_with = "lossless")]
+    Date(AdfDate),
+
+    /// `status` -- a short coloured label.
+    #[serde(deserialize_with = "lossless")]
+    Status(AdfStatus),
+
+    /// `inlineCard` -- a link shown with the title of what it points at.
+    #[serde(deserialize_with = "lossless")]
+    InlineCard(AdfInlineCard),
+
+    /// An inline node this crate cannot hold in a typed form (`placeholder`,
+    /// `mediaInline`, `inlineExtension`, ...), preserved verbatim.
     ///
     /// Rejected by [`AdfDocument::validate`], exactly like
-    /// [`AdfBlock::Unknown`].
+    /// [`AdfBlock::Unknown`], and holds the same three kinds of node.
     #[serde(untagged)]
     Unknown(serde_json::Value),
 }
@@ -445,6 +649,50 @@ impl AdfInline {
     /// A `hardBreak`.
     pub const fn hard_break() -> Self {
         Self::HardBreak
+    }
+
+    /// A `mention` of the person whose Atlassian account id is `account_id`.
+    ///
+    /// Use [`AdfMention::new`] to add the text shown where the account cannot be
+    /// looked up.
+    pub fn mention(account_id: impl Into<String>) -> Self {
+        Self::Mention(AdfMention::new(account_id))
+    }
+
+    /// The `emoji` called `short_name`, colons included: `:tada:`.
+    pub fn emoji(short_name: impl Into<String>) -> Self {
+        Self::Emoji(AdfEmoji::new(short_name))
+    }
+
+    /// A `date` for the day containing `millis`, counted in milliseconds since
+    /// the Unix epoch.
+    pub fn date_from_millis(millis: i64) -> Self {
+        Self::Date(AdfDate::from_millis(millis))
+    }
+
+    /// A `status` label reading `text`, in `color`.
+    pub fn status(text: impl Into<String>, color: AdfStatusColor) -> Self {
+        Self::Status(AdfStatus::new(text, color))
+    }
+
+    /// An `inlineCard` for `url`.
+    pub fn inline_card(url: impl Into<String>) -> Self {
+        Self::InlineCard(AdfInlineCard::new(url))
+    }
+
+    /// The node's ADF `type`, for error messages. Fixed strings only, as on
+    /// [`AdfBlock::node_name`].
+    pub(super) const fn node_name(&self) -> &'static str {
+        match self {
+            Self::Text { .. } => "text",
+            Self::HardBreak => "hardBreak",
+            Self::Mention(_) => "mention",
+            Self::Emoji(_) => "emoji",
+            Self::Date(_) => "date",
+            Self::Status(_) => "status",
+            Self::InlineCard(_) => "inlineCard",
+            Self::Unknown(_) => "unmodelled",
+        }
     }
 }
 
@@ -498,18 +746,30 @@ pub enum AdfMark {
     /// `em` -- italic.
     Em,
     /// `code` -- inline monospace.
+    ///
+    /// ADF lets a [`Link`](Self::Link) sit on the same run and nothing else, so
+    /// bold or coloured code is rejected by [`AdfDocument::validate`].
     Code,
     /// `strike` -- struck through.
     Strike,
     /// `underline` -- underlined.
     Underline,
-    /// A mark type this crate does not model (`textColor`, `subsup`,
-    /// `backgroundColor`, ...), preserved verbatim.
+    /// `textColor` -- coloured characters.
+    #[serde(deserialize_with = "lossless")]
+    TextColor(AdfColorMark),
+    /// `backgroundColor` -- coloured highlighting behind the characters.
+    #[serde(deserialize_with = "lossless")]
+    BackgroundColor(AdfColorMark),
+    /// `subsup` -- subscript or superscript.
+    #[serde(deserialize_with = "lossless")]
+    Subsup(AdfSubsup),
+    /// A mark this crate cannot hold in a typed form (`annotation`, ...),
+    /// preserved verbatim.
     ///
     /// Rejected by [`AdfDocument::validate`], exactly like
     /// [`AdfBlock::Unknown`]. Keeping the fallback at mark level rather than
     /// letting an unmodelled mark demote its whole `text` node is what keeps a
-    /// coloured run readable as typed text on the read path.
+    /// commented-on run readable as typed text on the read path.
     #[serde(untagged)]
     Unknown(serde_json::Value),
 }
@@ -531,6 +791,49 @@ impl AdfMark {
                 ..AdfLinkAttrs::new(href)
             },
             other: AdfExtraKeys::new(),
+        }
+    }
+
+    /// A `textColor` mark in `color`, as `#rrggbb`.
+    ///
+    /// The notation is not checked here; [`AdfDocument::validate`] rejects any
+    /// other.
+    pub fn text_color(color: impl Into<String>) -> Self {
+        Self::TextColor(AdfColorMark::new(color))
+    }
+
+    /// A `backgroundColor` mark in `color`, as `#rrggbb`.
+    ///
+    /// The notation is not checked here; [`AdfDocument::validate`] rejects any
+    /// other.
+    pub fn background_color(color: impl Into<String>) -> Self {
+        Self::BackgroundColor(AdfColorMark::new(color))
+    }
+
+    /// A `subsup` mark setting text below the line.
+    pub const fn subscript() -> Self {
+        Self::Subsup(AdfSubsup::new(AdfSubsupType::Subscript))
+    }
+
+    /// A `subsup` mark setting text above the line.
+    pub const fn superscript() -> Self {
+        Self::Subsup(AdfSubsup::new(AdfSubsupType::Superscript))
+    }
+
+    /// The mark's ADF `type`, for error messages. Fixed strings only, as on
+    /// [`AdfBlock::node_name`].
+    pub(super) const fn mark_name(&self) -> &'static str {
+        match self {
+            Self::Link { .. } => "link",
+            Self::Strong => "strong",
+            Self::Em => "em",
+            Self::Code => "code",
+            Self::Strike => "strike",
+            Self::Underline => "underline",
+            Self::TextColor(_) => "textColor",
+            Self::BackgroundColor(_) => "backgroundColor",
+            Self::Subsup(_) => "subsup",
+            Self::Unknown(_) => "unmodelled",
         }
     }
 }
@@ -804,21 +1107,24 @@ mod tests {
 
     #[test]
     fn unmodelled_block_nodes_round_trip_losslessly() {
-        // The document a later task asserts `to_value(parse(x)) == x` over: node
-        // types this crate has no variant for, one of them nested.
+        // `to_value(parse(x)) == x` over node types this crate has no variant
+        // for, one of them nested in itself.
         let raw = doc_with(&json!([
             {"type": "paragraph", "content": [{"type": "text", "text": "before"}]},
-            {"type": "table", "attrs": {"isNumberColumnEnabled": false, "layout": "default"},
-             "content": [{"type": "tableRow", "content": [
-                 {"type": "tableHeader", "attrs": {}, "content": [
-                     {"type": "paragraph", "content": [{"type": "text", "text": "h"}]}
-                 ]}
-             ]}]},
-            {"type": "mediaSingle", "attrs": {"layout": "center"}, "content": [
-                {"type": "media", "attrs": {"id": "abc", "type": "file", "collection": "c"}}
+            {"type": "layoutSection", "content": [
+                {"type": "layoutColumn", "attrs": {"width": 50}, "content": [
+                    {"type": "paragraph", "content": [{"type": "text", "text": "h"}]}
+                ]},
+                {"type": "layoutColumn", "attrs": {"width": 50}, "content": [
+                    {"type": "paragraph"}
+                ]}
             ]},
-            {"type": "panel", "attrs": {"panelType": "info"}, "content": [
-                {"type": "panel", "attrs": {"panelType": "note"}, "content": [
+            {"type": "extension", "attrs": {
+                "extensionType": "com.example.macro", "extensionKey": "chart",
+                "parameters": {"rows": 3}
+            }},
+            {"type": "bodiedSyncBlock", "attrs": {"localId": "a", "resourceId": "r"}, "content": [
+                {"type": "bodiedSyncBlock", "attrs": {"localId": "b"}, "content": [
                     {"type": "paragraph", "content": [{"type": "text", "text": "nested"}]}
                 ]}
             ]},
@@ -842,8 +1148,8 @@ mod tests {
             "type": "paragraph",
             "content": [
                 {"type": "text", "text": "hi "},
-                {"type": "mention", "attrs": {"id": "557058:x", "text": "@dev"}},
-                {"type": "emoji", "attrs": {"shortName": ":wave:", "id": "1f44b"}}
+                {"type": "placeholder", "attrs": {"text": "type here"}},
+                {"type": "mediaInline", "attrs": {"id": "m-1", "collection": "c"}}
             ]
         }])));
         let AdfBlock::Paragraph { content, .. } = &parsed.content[0] else {
@@ -860,10 +1166,12 @@ mod tests {
             "type": "paragraph",
             "content": [{
                 "type": "text",
-                "text": "coloured",
+                "text": "commented on",
                 "marks": [
                     {"type": "strong"},
-                    {"type": "textColor", "attrs": {"color": "#ff5630"}}
+                    {"type": "annotation", "attrs": {
+                        "id": "a-1", "annotationType": "inlineComment"
+                    }}
                 ]
             }]
         }]));
@@ -874,7 +1182,7 @@ mod tests {
         let AdfInline::Text { text, marks, .. } = &content[0] else {
             panic!("an unmodelled mark must not demote its text node to Unknown");
         };
-        assert_eq!(text, "coloured");
+        assert_eq!(text, "commented on");
         assert_eq!(marks[0], AdfMark::Strong);
         assert!(matches!(marks[1], AdfMark::Unknown(_)));
     }

@@ -65,14 +65,52 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! # What can be written
+//!
+//! | Kind | Nodes |
+//! |---|---|
+//! | Text blocks | `paragraph`, `heading`, `codeBlock`, `blockquote`, `rule`, `bulletList`, `orderedList` |
+//! | Tables | [`table`](AdfTable), [`tableRow`](AdfTableRow), [`tableCell` and `tableHeader`](AdfTableCell) |
+//! | Boxes | [`panel`](AdfPanel), [`expand`](AdfExpand), [`nestedExpand`](AdfNestedExpand) |
+//! | Tasks and decisions | [`taskList`](AdfTaskList), [`taskItem`](AdfTaskItem), [`decisionList`](AdfDecisionList), [`decisionItem`](AdfDecisionItem) |
+//! | Pictures and files | [`mediaSingle`](AdfMediaSingle), [`mediaGroup`](AdfMediaGroup), [`media`](AdfMedia), [`caption`](AdfCaption) |
+//! | Inline | `text`, `hardBreak`, [`mention`](AdfMention), [`emoji`](AdfEmoji), [`date`](AdfDate), [`status`](AdfStatus) |
+//! | Link cards | [`inlineCard`](AdfInlineCard), [`blockCard`](AdfBlockCard) |
+//! | Marks | `link`, `strong`, `em`, `code`, `strike`, `underline`, [`textColor` and `backgroundColor`](AdfColorMark), [`subsup`](AdfSubsup) |
+//!
+//! A comment that names somebody and shows them a table:
+//!
+//! ```
+//! use threatflux_atlassian_sdk::adf::{
+//!     AdfBlock, AdfDocument, AdfInline, AdfMention, AdfTable, AdfTableRow,
+//! };
+//!
+//! let doc = AdfDocument::new([
+//!     AdfBlock::paragraph([
+//!         AdfMention::new("5b10ac8d82e05b22cc7d4ef5").with_text("@Mia").into(),
+//!         AdfInline::text(" two packages are still open"),
+//!     ]),
+//!     AdfTable::new([
+//!         AdfTableRow::header_text(["Package", "Fixed in"]),
+//!         AdfTableRow::text(["openssl", "3.0.16"]),
+//!     ])
+//!     .into(),
+//! ]);
+//! doc.validate()?;
+//! # Ok::<(), threatflux_atlassian_sdk::adf::AdfValidationError>(())
+//! ```
+//!
+//! ADF is particular about nesting -- a panel cannot hold a table, a list item
+//! cannot hold a heading -- and the types above do not rule every wrong
+//! combination out. [`AdfDocument::validate`] does, and lists the rules.
+//!
 //! # Unmodelled nodes survive a round trip
 //!
-//! This crate models the node types its own write paths emit. Human-edited Jira
-//! descriptions contain many more: `table`, `panel`, `mediaSingle`, `expand`,
-//! `mention`, `inlineCard`, and whatever Atlassian ships next. A closed enum
-//! would fail those reads outright (`unknown variant`), and a
+//! Human-edited Jira descriptions contain more than that: `extension`,
+//! `embedCard`, `layoutSection`, `placeholder`, and whatever Atlassian ships
+//! next. A closed enum would fail those reads outright (`unknown variant`), and a
 //! `#[serde(other)]`-style catch-all would parse them and then re-serialize them
-//! as something else, quietly destroying a table on the first read-modify-write.
+//! as something else, quietly destroying a macro on the first read-modify-write.
 //!
 //! So each enum ends in an `Unknown` variant holding the raw
 //! [`serde_json::Value`], reached through an untagged fallback that serde tries
@@ -84,9 +122,8 @@
 //!
 //! let raw = r#"{"type":"doc","version":1,"content":[
 //!     {"type":"paragraph","content":[{"type":"text","text":"before"}]},
-//!     {"type":"mediaSingle","attrs":{"layout":"center"},"content":[
-//!         {"type":"media","attrs":{"id":"abc","type":"file","collection":"c"}}
-//!     ]}
+//!     {"type":"extension","attrs":{"extensionType":"com.example.macro",
+//!                                  "extensionKey":"chart","parameters":{"rows":3}}}
 //! ]}"#;
 //!
 //! let original: serde_json::Value = serde_json::from_str(raw)?;
@@ -100,6 +137,20 @@
 //! That is the deliberate cost of read tolerance, and it is why
 //! [`AdfDocument::validate`] rejects `Unknown` on every write path: a document
 //! that came in damaged must not go back out as a request body.
+//!
+//! # A typed read never costs anything
+//!
+//! A `table` or a `mention` used to be an `Unknown` node, kept as raw JSON and
+//! therefore exact to the last key. Being typed must not make it worse than that,
+//! and it could: a table holds paragraphs, and the normalizations [listed
+//! below](self#what-is-and-is-not-preserved-exactly) would then apply inside it.
+//!
+//! So every node that is backed by a struct of its own is written back in memory
+//! as it is read and compared with what arrived. If a single key would be lost,
+//! the node becomes `Unknown` after all: preserved exactly, and refused on a
+//! write, the way it was before it had a type. In practice this happens to a
+//! table with an explicit `null` attribute or an explicit empty `content` array
+//! somewhere inside it.
 //!
 //! # Unmodelled keys survive too
 //!
@@ -152,7 +203,8 @@
 //!
 //! `to_value(from_value(x)) == x` holds for every document in the shape Jira
 //! emits. Three normalizations apply to shapes Jira does not emit, all of them
-//! semantics-preserving:
+//! semantics-preserving, and none of them inside a node that is [compared as it
+//! is read](self#a-typed-read-never-costs-anything):
 //!
 //! | Input | Re-emitted as | Why |
 //! |---|---|---|
@@ -169,23 +221,60 @@
 //!
 //! # Not provided
 //!
+//! Marks on a `media` (a link or a border), the `data` and `datasource` forms of
+//! a card, and `blockTaskItem` can be read but not built. The first two are kept
+//! as [unmodelled keys](AdfExtraKeys), so a document that has them can still be
+//! written back; the last is an [`Unknown`](AdfTaskNode::Unknown) node.
+//!
 //! There is no ADF-to-plain-text conversion. Providing one would re-create the
 //! plain-text fallback that typed ADF exists to eliminate: a caller reaching for
 //! it on a write path would silently flatten every table, link and code block in
 //! the document.
 
 mod builder;
+mod container;
+mod inline;
+mod lossless;
+mod mark;
+mod media;
+mod nesting;
 mod node;
 mod rich_text;
+mod rules;
+#[cfg(test)]
+mod struct_node_tests;
+mod table;
+mod task;
 mod text;
 mod validate;
 
 pub use builder::AdfDocumentBuilder;
+pub use container::{
+    AdfExpand, AdfExpandAttrs, AdfNestedExpand, AdfPanel, AdfPanelAttrs, AdfPanelType,
+};
+pub use inline::{
+    AdfBlockCard, AdfCardAttrs, AdfDate, AdfDateAttrs, AdfEmoji, AdfEmojiAttrs, AdfInlineCard,
+    AdfMention, AdfMentionAttrs, AdfStatus, AdfStatusAttrs, AdfStatusColor,
+};
+pub use mark::{AdfColorMark, AdfColorMarkAttrs, AdfSubsup, AdfSubsupAttrs, AdfSubsupType};
+pub use media::{
+    AdfCaption, AdfCaptionType, AdfMedia, AdfMediaAttrs, AdfMediaGroup, AdfMediaLayout,
+    AdfMediaNodeType, AdfMediaSingle, AdfMediaSingleAttrs, AdfMediaSingleChild, AdfMediaType,
+    AdfMediaWidthType,
+};
 pub use node::{
     AdfBlock, AdfCodeBlockAttrs, AdfDocType, AdfDocument, AdfExtraKeys, AdfHeadingAttrs, AdfInline,
     AdfLinkAttrs, AdfListItem, AdfListItemType, AdfMark, AdfOrderedListAttrs, ADF_VERSION,
 };
 pub use rich_text::RichText;
+pub use table::{
+    AdfTable, AdfTableAttrs, AdfTableCell, AdfTableCellAttrs, AdfTableCellType,
+    AdfTableDisplayMode, AdfTableLayout, AdfTableRow, AdfTableRowType,
+};
+pub use task::{
+    AdfDecisionItem, AdfDecisionItemAttrs, AdfDecisionItemType, AdfDecisionList, AdfLocalIdAttrs,
+    AdfTaskItem, AdfTaskItemAttrs, AdfTaskList, AdfTaskNode, AdfTaskState,
+};
 pub use text::{
     text_to_adf, text_to_adf_bounded, AdfLimits, DEFAULT_MAX_CHARS, DEFAULT_MAX_NODES,
     TRUNCATION_MARKER,

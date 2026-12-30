@@ -483,11 +483,11 @@ mod tests {
     #[test]
     fn an_adf_value_is_validated_on_the_way_out() {
         // The document parses (reads are tolerant) and then fails the write gate,
-        // because `table` is not a node this crate can emit.
+        // because `extension` is not a node this crate can emit.
         let with_unmodelled_node: RichText = serde_json::from_value(json!({
             "type": "doc",
             "version": 1,
-            "content": [{"type": "table", "content": []}]
+            "content": [{"type": "extension", "attrs": {"extensionKey": "chart"}}]
         }))
         .expect("parses");
         assert!(matches!(with_unmodelled_node, RichText::Adf(_)));

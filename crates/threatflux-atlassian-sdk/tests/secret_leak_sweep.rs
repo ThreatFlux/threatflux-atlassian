@@ -18,6 +18,7 @@ use serial_test::serial;
 use threatflux_atlassian_sdk::auth::TokenResponse;
 use threatflux_atlassian_sdk::error::{AtlassianError, DiagnosticsPolicy, ResponseDiagnostics};
 use threatflux_atlassian_sdk::secret::REDACTED;
+use threatflux_atlassian_sdk::v3::{WorklogOptions, WorklogRequest};
 use threatflux_atlassian_sdk::{
     AccessToken, AtlassianClient, AtlassianConfig, AtlassianConfigBuilder, AuthManager,
     AuthorizationResponse, CreateIssueRequest, HostPolicy, OAuthConfig, SecretString,
@@ -103,6 +104,7 @@ fn loopback_client(base_url: &str) -> AtlassianClient {
 fn oauth_config() -> OAuthConfig {
     OAuthConfig {
         client_id: "canary-client".to_string(),
+        client_secret: Some(SecretString::from(TOKEN)),
         authorization_endpoint: Url::parse("https://auth.atlassian.com/authorize")
             .expect("endpoint parses"),
         token_endpoint: Url::parse("https://auth.atlassian.com/oauth/token")
@@ -337,8 +339,8 @@ fn a_successful_request_cycle_puts_no_credential_in_the_trace_log() {
     let ((), log) = capture_async(async {
         let mock = JiraMock::start().await;
         mock.stub(
-            "GET",
-            "/rest/api/2/search",
+            "POST",
+            "/rest/api/2/search/jql",
             Step::json_str(200, fixtures::jira_body("search-empty")),
         )
         .await;
@@ -366,7 +368,7 @@ fn a_successful_request_cycle_puts_no_credential_in_the_trace_log() {
     // A capture that recorded nothing would satisfy every absence assertion in
     // this file, so the sweep asserts it has something to sweep.
     assert!(
-        log.contains("Making GET request"),
+        log.contains("Making POST request"),
         "the transport logged nothing, so the sweep is vacuous: {log}"
     );
     scanner().assert_clean("the trace log of a successful request cycle", &log);
@@ -383,8 +385,8 @@ fn a_jira_error_body_reaches_neither_the_error_nor_the_log_by_default() {
     let (result, log) = capture_async(async {
         let mock = JiraMock::start().await;
         mock.stub(
-            "GET",
-            "/rest/api/2/search",
+            "POST",
+            "/rest/api/2/search/jql",
             Step::json(
                 500,
                 &serde_json::json!({
@@ -439,8 +441,8 @@ fn opting_into_the_body_widens_the_error_and_never_the_log() {
     let (result, log) = capture_async(async {
         let mock = JiraMock::start().await;
         mock.stub(
-            "GET",
-            "/rest/api/2/search",
+            "POST",
+            "/rest/api/2/search/jql",
             Step::json(
                 400,
                 &serde_json::json!({ "errorMessages": [RESPONSE_CANARY] }),
@@ -469,6 +471,30 @@ fn opting_into_the_body_widens_the_error_and_never_the_log() {
 
     response_scanner().assert_clean("the trace log under IncludeBody", &log);
     scanner().assert_clean("the trace log under IncludeBody", &log);
+}
+
+#[test]
+fn an_accepted_write_with_an_unreadable_reply_logs_no_query_value() {
+    let (result, log) = capture_async(async {
+        let mock = JiraMock::start().await;
+        let step = Step::raw(200, b"not json", "text/plain");
+        mock.stub("POST", "/rest/api/3/issue/KAN-1/worklog", step)
+            .await;
+        let worklog = WorklogRequest::new()
+            .with_started("2026-01-02T03:04:05.000+0000")
+            .with_time_spent_seconds(60);
+        let options = WorklogOptions::new().with_new_estimate("canaryestimate");
+        loopback_client(&mock.uri())
+            .v3()
+            .add_worklog("KAN-1", &worklog, &options)
+            .await
+    });
+
+    let error = result.expect_err("the reply is not JSON").to_string();
+    for text in [&log, &error] {
+        assert!(text.contains("accepted a write with HTTP 200"), "{text}");
+        assert!(!text.contains("canaryestimate"), "{text}");
+    }
 }
 
 #[test]

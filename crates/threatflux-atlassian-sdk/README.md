@@ -7,31 +7,38 @@
 [![CI](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/ci.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/ci.yml)
 [![Security](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/security.yml)
 
-An async Rust client for focused Jira Cloud REST API v2 automation. The crate provides typed issue models,
-environment-driven configuration, and helpers used by the ThreatFlux Atlassian CLI and GitHub Action.
+An async Rust client for Jira, Jira Software, Jira Service Management and Confluence Cloud. The crate provides typed
+models, environment-driven configuration, and helpers used by the ThreatFlux Atlassian CLI and GitHub Action.
 
 > [!IMPORTANT]
 > This independent project is not affiliated with, endorsed by, or sponsored by Atlassian.
 
-> [!WARNING]
-> Do not use `AtlassianRemoteClient` for a new integration. It hard-codes Atlassian's retired
-> `https://mcp.atlassian.com/v1/sse` endpoint; Atlassian stopped supporting that endpoint after June 30, 2026. The
-> module also does not implement the current Streamable HTTP transport or host an OAuth callback server. Read
-> [Legacy Remote MCP](#legacy-remote-mcp) and [Atlassian's migration notice](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
-
 ## Features
 
-- Focused Jira issue create, read, and field-update operations
-- Legacy JQL search and pagination inputs through an upstream-deprecated route
-- Comments, assignees, issue links, attachments, and changelogs
-- Individual project lookup, a legacy non-paginated project list, users, fields, custom fields, and workflow transitions
-- API-token Basic authentication for Jira Cloud scripts and automation
+- Typed calls for four products, listed under [Coverage](#coverage)
+- JQL search by token page, by cursor, or by offset
+- Rich text built from typed nodes and validated before it is sent
+- API tokens, OAuth 2.0 (3LO), service account tokens, and Data Center personal access tokens
+- A raw request for any endpoint without a method
 - rustls transport with certificate verification by default and an optional custom trust root
 - Plain environment inputs, and FluxEncrypt-compatible encrypted ones behind the `encrypted-env` feature
 - Typed `AtlassianError` variants for configuration, transport, API, permission, rate-limit, and validation failures
 
-This is not a complete Atlassian product SDK. It does not provide verified coverage for Jira Software, Jira Service
-Management, Confluence, Compass, or the current Atlassian Rovo MCP protocol.
+### Coverage
+
+| Product | Reached with | Covers |
+| --- | --- | --- |
+| Jira, REST v2 | `client` | Everyday issue work with plain-text descriptions, JQL search, projects, users, fields |
+| Jira, REST v3 | `client.v3()` | Issues, comments, worklogs, links, attachments, transitions, projects, versions, components, filters, bulk operations and webhooks, with rich text |
+| Jira Software | `client.agile()` | Boards, sprints, epics, backlogs, ranking and estimates |
+| Confluence | `client.confluence()` | Spaces, pages, blog posts, comments, attachments, labels, properties, tasks and CQL search |
+| Jira Service Management | `client.service_management()` | Service desks, request types, requests, approvals, SLAs, queues, customers and organizations |
+| Anything else | `client.request()` | Any endpoint, with the same credentials, host policy, retries and errors |
+
+Assets, organization administration, Bitbucket and Compass have no typed methods. Endpoints that take the same
+credentials are reachable through `client.request()`.
+
+The tests run against a local mock, with payloads shaped as Atlassian documents them. They do not call a live site.
 
 ## Installation
 
@@ -73,22 +80,24 @@ This exact source is compiled in CI as [`examples/quickstart.rs`](examples/quick
 cargo run -p threatflux-atlassian-sdk --example quickstart
 ```
 
-The direct client sends `Authorization: Basic base64(email:api_token)` to Jira REST API v2 routes beneath `JIRA_URL`.
+By default the client sends `Authorization: Basic base64(email:api_token)` to the routes beneath `JIRA_URL`.
 Use an API token, never an Atlassian account password. Atlassian positions Basic auth for personal scripts, bots, and
 ad-hoc REST calls; consult [Atlassian's authentication guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/)
 when designing a distributable integration.
 
-## Direct API Coverage
+## REST v2 Methods
+
+The methods on `AtlassianClient` itself. The other products are documented on [docs.rs](https://docs.rs/threatflux-atlassian-sdk).
 
 | Area | Methods |
 | --- | --- |
-| Issues | `get_issue`, `create_issue_key`, `create_issue` (creates, then reads the issue back), `update_issue`; `get_project_issues` uses the legacy issue-search route |
-| Search | `search_issues` uses an upstream-deprecated route; `search_users` |
+| Issues | `get_issue`, `create_issue_key`, `create_issue` (creates, then reads the issue back), `update_issue`, `get_project_issues` |
+| Search | `search_jql`, `search_jql_raw`, `search_cursor`, `find_issue_by_jql`, `approximate_issue_count`; `search_issues` by offset; `search_users` |
 | Comments and history | `add_issue_comment`, `get_issue_comments`, `get_issue_changelog` |
 | Assignment and links | `assign_issue`, `create_issue_link`, `delete_issue_link` |
 | Attachments | `add_issue_attachment` (one file per call) |
 | Workflow | `get_issue_transitions`, `transition_issue`, `transition_issue_by_name` |
-| Projects and identity | `get_project`, `get_myself`; `get_projects` uses the legacy non-paginated route |
+| Projects and identity | `get_project`, `search_projects`, `get_projects`, `get_myself` |
 | Fields | `get_fields`, `find_custom_field_id`, `update_custom_field`, `update_story_points` |
 | Connectivity | `health_check` (calls the current-user endpoint) |
 
@@ -97,19 +106,19 @@ configuration, issue type, field schema, and authenticated account permissions. 
 [Jira Cloud REST API v2 reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/intro/) for server-side
 behavior.
 
-### Legacy endpoint compatibility
+### Search and project listing
 
-> [!WARNING]
-> `search_issues` and `get_project_issues` call `GET /rest/api/2/search`, which Atlassian marks as currently being
-> removed. `get_projects` calls deprecated `GET /rest/api/2/project` rather than paginated project search. The methods
-> remain public for compatibility, but new integrations should not depend on them.
+`search_issues`, `get_project_issues` and `get_projects` predate Jira's token-paged search. Atlassian removed
+`GET /rest/api/2/search` and deprecated `GET /rest/api/2/project`, so on Jira Cloud these methods walk
+`POST /rest/api/2/search/jql` and `GET /rest/api/2/project/search` and return the same types as before. An offset is
+served by reading past what it skips, and `total` is Jira's approximate count unless the results reach the last match.
+Every query needs a search restriction. A Data Center host, admitted with `HostPolicy::Allowlist`, is still asked through
+the older routes.
 
-Atlassian documents enhanced issue search at `GET` or `POST /rest/api/2/search/jql` and paginated project search at
-`GET /rest/api/2/project/search`. Both replacements are modelled: the `search` module carries the typed request, page,
-and cursor types, and `client.v3()` carries the v3 issue surface. New work should use those rather than the helpers above.
-See Atlassian's [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
+New work should use `search_jql`, `search_cursor` and `search_projects`, which expose the pages directly, and
+`client.v3()` for the v3 issue surface. See Atlassian's
+[issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
 and [project endpoint deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
-The other direct operations in the table remain the supported SDK path.
 
 ## Configuration
 
@@ -121,6 +130,7 @@ explicit configuration.
 | `JIRA_URL` | Yes | — | Site URL. HTTPS is required unconditionally; `verify_ssl` never gates the scheme. |
 | `JIRA_USERNAME` | Yes | — | Account email; plaintext takes precedence over its encrypted form. |
 | `JIRA_API_TOKEN` | Yes | — | API token; plaintext takes precedence over its encrypted form. |
+| `JIRA_AUTH_SCHEME` | No | `basic` | `bearer` sends `JIRA_API_TOKEN` as a bearer token and needs no `JIRA_USERNAME`. |
 | `JIRA_TIMEOUT` | No | `60` | Seconds; an invalid integer is an error. |
 | `JIRA_HOST_POLICY` | No | `atlassian-cloud` | `atlassian-cloud` or `allowlist:<host>[,<host>]`. The `loopback` token is refused. |
 | `JIRA_VERIFY_SSL` | No | `true` | Read only so that a value meaning *disabled* is a hard error. |
@@ -146,7 +156,7 @@ every request the SDK makes.
 ## Feature Flags
 
 `encrypted-env` is the only flag that gates code and dependencies. The rest preserve package compatibility:
-`default-features = false` does not remove the direct or Remote MCP modules, and `ssl-verification` does not switch TLS
+`default-features = false` does not remove the direct client, and `ssl-verification` does not switch TLS
 behavior. Certificate verification is controlled at runtime by `AtlassianConfig`.
 
 <!-- BEGIN FEATURES -->
@@ -155,7 +165,7 @@ behavior. Certificate verification is controlled at runtime by `AtlassianConfig`
 | `default` | Cargo default | Enables `full`. |
 | `full` | `default` | Enables the `direct`, `remote`, and `encrypted-env` features. |
 | `direct` | `full` | Compatibility marker; direct code and dependencies are always compiled. |
-| `remote` | `full` | Compatibility marker; legacy Remote MCP code and dependencies are always compiled. |
+| `remote` | `full` | Compatibility marker; it gates nothing since the Remote MCP client was removed. |
 | `ssl-verification` | Explicit only | Compatibility marker; runtime configuration controls verification. |
 | `encrypted-env` | `full` | Compiles the FluxEncrypt decrypt path and the `dotenvy` env-file loader. |
 <!-- END FEATURES -->
@@ -187,7 +197,7 @@ All public operations return `threatflux_atlassian_sdk::Result<T>` with `Atlassi
 
 Jira REST reads retry connection failures, request timeouts, and HTTP 429, 502, 503, and 504 before response body decoding.
 Backoff is exponential with jitter and honors `Retry-After` up to the 60-second per-delay limit. A longer server delay
-returns the response error immediately so callers can reschedule. REST writes and Remote MCP requests keep their
+returns the response error immediately so callers can reschedule. REST writes keep their
 single-attempt behavior. Reconcile the result of an ambiguous write before sending it again.
 
 ## TLS and Proxy Behavior
@@ -237,31 +247,59 @@ workflow-settable inputs.
 - **A base URL carrying credentials, a query string, or a fragment is refused.** See
   [Configuration](#configuration).
 
-## Legacy Remote MCP
+## Rich Text
 
-`AtlassianRemoteClient` remains public for compatibility and migration assessment, but it is not a working client for
-Atlassian's current Rovo MCP service. Its exact limitations are:
+Under v3, descriptions, comments and worklogs are Atlassian Document Format. Plain text is converted, and a document can
+be built from typed nodes: tables, panels, checklists, mentions, statuses, media and more. It is checked against
+Atlassian's nesting rules before a request is sent.
 
-- hard-coded retired endpoint: `https://mcp.atlassian.com/v1/sse`;
-- JSON-RPC requests are sent as ordinary `POST` requests without Streamable HTTP session handling;
-- `initialize_auth()` creates an auth URL but does not launch a browser or listen on the callback port;
-- the caller must receive the callback, retain the returned `state`, and pass the code and state to `complete_auth()`;
-- access and refresh tokens exist only in memory; refresh support is exposed on `AuthManager` but is not automatic;
-- convenience methods for Jira, Confluence, and Compass produce assumed payloads that are not verified against the
-  current service.
+```rust
+use threatflux_atlassian_sdk::adf::{AdfBlock, AdfDocument, AdfInline, AdfMention, AdfTable, AdfTableRow};
 
-Use Atlassian's [current Rovo MCP setup guide](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/)
-with a supported MCP client. The [`remote_mcp_example`](examples/remote_mcp_example.rs) only demonstrates the retained
-legacy API shape and stops before making an MCP request.
+let body = AdfDocument::new([
+    AdfBlock::paragraph([
+        AdfMention::new("5b10ac8d82e05b22cc7d4ef5").with_text("@Mia").into(),
+        AdfInline::text(" two packages are still open"),
+    ]),
+    AdfTable::new([
+        AdfTableRow::header_text(["Package", "Fixed in"]),
+        AdfTableRow::text(["openssl", "3.0.16"]),
+    ])
+    .into(),
+]);
+```
+
+## OAuth 2.0 (3LO)
+
+`AuthManager` runs the authorization-code flow for an app registered in the Atlassian developer console:
+
+1. `OAuthConfig::new` takes the client ID, client secret, redirect URI and scopes. Add `with_offline_access()` to
+   receive a refresh token.
+2. `generate_authorization_url` returns the URL where the user grants access.
+3. `exchange_code_for_token` trades the code and state from the callback for an `AccessToken`.
+4. `accessible_resources` lists the sites the token reaches. Pass a site's `id` to `AtlassianConfig::gateway_url` and
+   the token to `AtlassianConfig::bearer`.
+
+The crate starts no callback server and stores no tokens. Atlassian rotates refresh tokens, so save the token that each
+`refresh_token` call returns, and restore it with `with_token`. See [`oauth_example.rs`](examples/oauth_example.rs).
+
+## Remote MCP
+
+`AtlassianRemoteClient` was removed. It only spoke to `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped
+serving after [June 30, 2026](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
+Call the REST methods in this crate instead, or point a general MCP client at Atlassian's
+[current Rovo MCP server](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/). The
+`remote` Cargo feature is still accepted, so an existing dependency line keeps resolving.
 
 ## Examples
 
 | Example | Purpose | Makes remote changes? |
 | --- | --- | --- |
 | [`quickstart.rs`](examples/quickstart.rs) | Fetch one Jira issue from environment config | No |
-| [`jira_example.rs`](examples/jira_example.rs) | Explore direct reads, including retained legacy list/search helpers, and construct a create request | Reads Jira; does not create the sample issue |
-| [`ticket_management.rs`](examples/ticket_management.rs) | Demonstrate ticket/custom-field workflows and retained legacy JQL search | Performs reads; review before adapting |
-| [`remote_mcp_example.rs`](examples/remote_mcp_example.rs) | Show the retained legacy OAuth API shape and migration warning | No MCP request |
+| [`jira_example.rs`](examples/jira_example.rs) | Explore direct reads, including project listing and search, and construct a create request | Reads Jira; does not create the sample issue |
+| [`ticket_management.rs`](examples/ticket_management.rs) | Demonstrate ticket/custom-field workflows and JQL search | Performs reads; review before adapting |
+| [`products_tour.rs`](examples/products_tour.rs) | Read create-screen fields and active sprints, and send a raw request | No |
+| [`oauth_example.rs`](examples/oauth_example.rs) | Sign a user in with OAuth 2.0 and read one issue as them | Creates an OAuth grant for the app |
 
 ## Security
 

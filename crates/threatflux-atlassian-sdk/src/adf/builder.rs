@@ -1,6 +1,9 @@
 //! Fluent construction of a document, on top of the node constructors.
 
+use super::container::AdfPanelType;
 use super::node::{AdfBlock, AdfDocument, AdfInline, AdfListItem};
+use super::table::AdfTable;
+use super::task::AdfTaskNode;
 use super::validate::AdfValidationError;
 
 /// Assembles an [`AdfDocument`] block by block.
@@ -97,6 +100,45 @@ impl AdfDocumentBuilder {
         self.block(AdfBlock::code_block_with_language(language, code))
     }
 
+    /// Appends a table.
+    #[must_use]
+    pub fn table(self, table: AdfTable) -> Self {
+        self.block(table.into())
+    }
+
+    /// Appends a panel of type `panel_type` holding `content`.
+    #[must_use]
+    pub fn panel(
+        self,
+        panel_type: AdfPanelType,
+        content: impl IntoIterator<Item = AdfBlock>,
+    ) -> Self {
+        self.block(AdfBlock::panel(panel_type, content))
+    }
+
+    /// Appends a section the reader opens and closes, titled `title`.
+    #[must_use]
+    pub fn expand(
+        self,
+        title: impl Into<String>,
+        content: impl IntoIterator<Item = AdfBlock>,
+    ) -> Self {
+        self.block(AdfBlock::expand(title, content))
+    }
+
+    /// Appends a checklist named `local_id` holding `items`.
+    ///
+    /// See [`AdfLocalIdAttrs::local_id`](super::AdfLocalIdAttrs::local_id) for
+    /// what the name is for.
+    #[must_use]
+    pub fn task_list<I, N>(self, local_id: impl Into<String>, items: I) -> Self
+    where
+        I: IntoIterator<Item = N>,
+        N: Into<AdfTaskNode>,
+    {
+        self.block(AdfBlock::task_list(local_id, items))
+    }
+
     /// Finishes the document without validating it.
     pub fn build(self) -> AdfDocument {
         AdfDocument::new(self.content)
@@ -117,7 +159,7 @@ impl AdfDocumentBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adf::{AdfMark, ADF_VERSION};
+    use crate::adf::{AdfMark, AdfTableRow, AdfTaskItem, ADF_VERSION};
     use serde_json::json;
 
     #[test]
@@ -162,6 +204,38 @@ mod tests {
                 ]},
                 {"type": "codeBlock", "content": [{"type": "text", "text": "cargo update"}]}
             ]})
+        );
+    }
+
+    #[test]
+    fn the_builder_appends_the_struct_backed_blocks() {
+        let document = AdfDocumentBuilder::new()
+            .table(AdfTable::new([AdfTableRow::text(["openssl"])]))
+            .panel(AdfPanelType::Tip, [AdfBlock::paragraph_text("pin it")])
+            .expand("Log", [AdfBlock::code_block("...")])
+            .task_list("t", [AdfTaskItem::text("t-1", "upgrade")])
+            .try_build()
+            .expect("the assembled document is valid");
+
+        assert_eq!(
+            serde_json::to_value(&document.content).expect("serializes"),
+            json!([
+                {"type": "table", "content": [{"type": "tableRow", "content": [
+                    {"type": "tableCell", "content": [
+                        {"type": "paragraph", "content": [{"type": "text", "text": "openssl"}]}
+                    ]}
+                ]}]},
+                {"type": "panel", "attrs": {"panelType": "tip"}, "content": [
+                    {"type": "paragraph", "content": [{"type": "text", "text": "pin it"}]}
+                ]},
+                {"type": "expand", "attrs": {"title": "Log"}, "content": [
+                    {"type": "codeBlock", "content": [{"type": "text", "text": "..."}]}
+                ]},
+                {"type": "taskList", "attrs": {"localId": "t"}, "content": [
+                    {"type": "taskItem", "attrs": {"localId": "t-1", "state": "TODO"},
+                     "content": [{"type": "text", "text": "upgrade"}]}
+                ]}
+            ])
         );
     }
 

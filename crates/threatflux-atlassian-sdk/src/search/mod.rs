@@ -91,11 +91,14 @@
 //! diagnostics policy as the rest of the crate.
 
 mod api;
+mod compat;
 mod cursor;
 mod limits;
 mod page;
 mod project;
 mod request;
+
+use request::is_unbounded_jql;
 
 pub use cursor::{SearchCursor, TerminationReason, MAX_REMEMBERED_PAGE_TOKENS};
 pub use limits::{SearchLimits, DEFAULT_MAX_ISSUES, DEFAULT_MAX_PAGES};

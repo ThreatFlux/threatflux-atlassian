@@ -16,12 +16,9 @@ and is intended to:
 
 > [!NOTE]
 > Deduplication runs on enhanced search. It builds a `threatflux_atlassian_sdk::search::SearchRequest` and walks
-> `client.search_cursor` against `POST /rest/api/3/search/jql`, so it no longer calls the SDK's legacy `search_issues`
-> helper and does not inherit Atlassian's removal of `GET /rest/api/2/search`. That replacement — the enhanced
-> `/rest/api/2/search/jql` route Atlassian's own guidance points at, which this SDK models on its v3 spelling — has
-> already landed; nothing is left for an adopter to plan. Issue creation goes through `client.v3()` against the
-> supported direct issue endpoint. The SDK's legacy `search_issues`, `get_project_issues`, and `get_projects` helpers
-> still exist and are still deprecated by Atlassian; this Action calls none of them. See Atlassian's
+> `client.search_cursor` against `POST /rest/api/3/search/jql`, the v3 spelling of the `/rest/api/2/search/jql` route that replaced
+> `GET /rest/api/2/search`, which Atlassian removed. Nothing is left for an adopter to plan. Issue creation goes through
+> `client.v3()` against the supported direct issue endpoint. See Atlassian's
 > [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/).
 
 See the repository [usage guide](../../docs/USAGE.md#github-action-usage) for required variables, inputs, outputs, and a

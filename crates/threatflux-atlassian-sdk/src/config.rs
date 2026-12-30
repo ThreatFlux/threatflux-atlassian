@@ -349,6 +349,35 @@ fn parse_allowlist(raw: &str) -> Result<Vec<String>> {
     Ok(hosts)
 }
 
+/// How a credential is presented to Atlassian.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthScheme {
+    /// `Authorization: Basic`, from an account email and an API token. The default.
+    #[default]
+    Basic,
+    /// `Authorization: Bearer`, from a token alone.
+    ///
+    /// For an OAuth 2.0 access token or a service account's API token, both of
+    /// which go to the `api.atlassian.com` gateway, and for a Data Center personal
+    /// access token.
+    Bearer,
+}
+
+impl FromStr for AuthScheme {
+    type Err = AtlassianError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "basic" => Ok(Self::Basic),
+            "bearer" => Ok(Self::Bearer),
+            _ => Err(AtlassianError::config(
+                "Unsupported authentication scheme; expected 'basic' or 'bearer'",
+            )),
+        }
+    }
+}
+
 /// Configuration for Atlassian/Jira API client
 ///
 /// Deliberately neither `Serialize` nor `Deserialize`. A configuration that can
@@ -377,8 +406,13 @@ pub struct AtlassianConfig {
     pub base_url: Url,
     /// Jira username (email for cloud instances)
     pub username: String,
-    /// API token (used as password for authentication)
+    /// API token (used as password for authentication), or the bearer token
     pub api_token: SecretString,
+    /// How the credential is presented
+    ///
+    /// Under [`AuthScheme::Bearer`] only [`api_token`](Self::api_token) is sent and
+    /// [`username`](Self::username) may be empty.
+    pub auth_scheme: AuthScheme,
     /// Request timeout duration
     pub timeout: Duration,
     /// Path to custom SSL certificate bundle
@@ -402,6 +436,68 @@ pub struct AtlassianConfig {
 }
 
 impl AtlassianConfig {
+    /// Host of the gateway that OAuth and scoped API tokens are used through.
+    pub const GATEWAY_HOST: &'static str = "api.atlassian.com";
+
+    /// The base URL that reaches one Cloud site through the `api.atlassian.com`
+    /// gateway.
+    ///
+    /// OAuth 2.0 access tokens, service account tokens and API tokens with scopes
+    /// are accepted there and not on the site's own URL. The same base reaches Jira
+    /// and Confluence: the client switches the product per request.
+    ///
+    /// Find a site's `cloud_id` with
+    /// [`AuthManager::accessible_resources`](crate::AuthManager::accessible_resources).
+    ///
+    /// ```
+    /// use threatflux_atlassian_sdk::AtlassianConfig;
+    ///
+    /// let base = AtlassianConfig::gateway_url("11223344-a1b2-3b33-c444-def123456789")?;
+    /// // An API token with scopes keeps Basic authentication.
+    /// let config = AtlassianConfig::new(base, "bot@example.com".to_string(), "api-token")?;
+    /// # Ok::<(), threatflux_atlassian_sdk::AtlassianError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`AtlassianError::Configuration`] if `cloud_id` is empty or holds anything
+    /// but letters, digits and hyphens.
+    pub fn gateway_url(cloud_id: &str) -> Result<String> {
+        let cloud_id = cloud_id.trim();
+        if cloud_id.is_empty()
+            || !cloud_id
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        {
+            return Err(AtlassianError::config(
+                "a cloud id holds only letters, digits and hyphens",
+            ));
+        }
+        Ok(format!("https://{}/ex/jira/{cloud_id}", Self::GATEWAY_HOST))
+    }
+
+    /// Create a configuration that authenticates with a bearer token
+    ///
+    /// ```
+    /// use threatflux_atlassian_sdk::AtlassianConfig;
+    ///
+    /// let config = AtlassianConfig::bearer(
+    ///     AtlassianConfig::gateway_url("11223344-a1b2-3b33-c444-def123456789")?,
+    ///     "oauth-access-token",
+    /// )?;
+    /// assert!(config.validate().is_ok());
+    /// # Ok::<(), threatflux_atlassian_sdk::AtlassianError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`AtlassianError::Configuration`] if `base_url` is not usable.
+    pub fn bearer(base_url: impl Into<String>, token: impl Into<SecretString>) -> Result<Self> {
+        let mut config = Self::new(base_url.into(), String::new(), token)?;
+        config.auth_scheme = AuthScheme::Bearer;
+        Ok(config)
+    }
+
     /// Create a new configuration with required parameters
     ///
     /// # Arguments
@@ -435,6 +531,7 @@ impl AtlassianConfig {
             base_url: parse_base_url(&base_url)?,
             username,
             api_token: api_token.into(),
+            auth_scheme: AuthScheme::Basic,
             timeout: Duration::from_mins(1),
             cert_path: None,
             host_policy: HostPolicy::default(),
@@ -454,6 +551,9 @@ impl AtlassianConfig {
     ///   * You can instead supply `JIRA_USERNAME_ENCRYPTED` / `JIRA_API_TOKEN_ENCRYPTED` along with
     ///     `JIRA_USERNAME_PRIVATE_KEY` / `JIRA_API_TOKEN_PRIVATE_KEY` (and optional
     ///     `<VAR>_PRIVATE_KEY_PASSWORD`) containing FluxEncrypt-compatible private keys.
+    /// * `JIRA_AUTH_SCHEME` - `basic` (default) or `bearer`. Under `bearer`,
+    ///   `JIRA_API_TOKEN` is sent as a bearer token and `JIRA_USERNAME` is not
+    ///   needed.
     /// * `JIRA_TIMEOUT` - Request timeout in seconds (optional, default: 60)
     /// * `JIRA_HOST_POLICY` - `atlassian-cloud` (default) or
     ///   `allowlist:<host>[,<host>]`. The token `loopback` is refused: see
@@ -509,8 +609,13 @@ impl AtlassianConfig {
             None => env::var("JIRA_URL")
                 .map_err(|_| AtlassianError::config("JIRA_URL environment variable not set"))?,
         };
+        let auth_scheme = match env::var("JIRA_AUTH_SCHEME") {
+            Ok(raw) => raw.parse()?,
+            Err(_) => AuthScheme::default(),
+        };
         let username = match normalize_override("JIRA_USERNAME", username_override)? {
             Some(value) => value,
+            None if auth_scheme == AuthScheme::Bearer => String::new(),
             None => load_required_secret("JIRA_USERNAME")?,
         };
         let api_token = match normalize_secret_override(
@@ -522,6 +627,7 @@ impl AtlassianConfig {
         };
 
         let mut config = Self::new(base_url, username, api_token)?;
+        config.auth_scheme = auth_scheme;
         apply_optional_env_settings(&mut config)?;
 
         Ok(config)
@@ -575,9 +681,23 @@ impl AtlassianConfig {
         self
     }
 
+    /// Whether the base URL names a Data Center deployment rather than Jira Cloud.
+    ///
+    /// The two serve different search and project-listing routes. A host counts as
+    /// Data Center when an operator admitted it with [`HostPolicy::Allowlist`] and
+    /// it is not one of [`HostPolicy::ATLASSIAN_CLOUD_SUFFIXES`]: listing a Cloud
+    /// tenant explicitly does not make it a Data Center.
+    pub(crate) fn is_data_center(&self) -> bool {
+        matches!(self.host_policy, HostPolicy::Allowlist(_))
+            && !self
+                .base_url
+                .host()
+                .is_some_and(|host| HostPolicy::AtlassianCloud.permits_host(&host, false))
+    }
+
     /// Validate the configuration
     pub fn validate(&self) -> Result<()> {
-        if self.username.is_empty() {
+        if self.username.is_empty() && self.auth_scheme == AuthScheme::Basic {
             return Err(AtlassianError::config("Username cannot be empty"));
         }
 
@@ -817,6 +937,7 @@ pub struct AtlassianConfigBuilder {
     base_url: Option<String>,
     username: Option<String>,
     api_token: Option<SecretString>,
+    auth_scheme: AuthScheme,
     timeout: Duration,
     cert_path: Option<PathBuf>,
     host_policy: HostPolicy,
@@ -832,6 +953,7 @@ impl AtlassianConfigBuilder {
             base_url: None,
             username: None,
             api_token: None,
+            auth_scheme: AuthScheme::Basic,
             timeout: Duration::from_mins(1),
             cert_path: None,
             host_policy: HostPolicy::AtlassianCloud,
@@ -859,6 +981,16 @@ impl AtlassianConfigBuilder {
     #[must_use]
     pub fn api_token(mut self, token: impl Into<SecretString>) -> Self {
         self.api_token = Some(token.into());
+        self
+    }
+
+    /// Authenticate with a bearer token instead of an email and an API token
+    ///
+    /// Sets [`AuthScheme::Bearer`] as well, so no username is needed.
+    #[must_use]
+    pub fn bearer_token(mut self, token: impl Into<SecretString>) -> Self {
+        self.api_token = Some(token.into());
+        self.auth_scheme = AuthScheme::Bearer;
         self
     }
 
@@ -922,9 +1054,11 @@ impl AtlassianConfigBuilder {
         let base_url = self
             .base_url
             .ok_or_else(|| AtlassianError::config("Base URL is required"))?;
-        let username = self
-            .username
-            .ok_or_else(|| AtlassianError::config("Username is required"))?;
+        let username = match self.username {
+            Some(username) => username,
+            None if self.auth_scheme == AuthScheme::Bearer => String::new(),
+            None => return Err(AtlassianError::config("Username is required")),
+        };
         let api_token = self
             .api_token
             .ok_or_else(|| AtlassianError::config("API token is required"))?;
@@ -933,6 +1067,7 @@ impl AtlassianConfigBuilder {
             base_url: parse_base_url(&base_url)?,
             username,
             api_token,
+            auth_scheme: self.auth_scheme,
             timeout: self.timeout,
             cert_path: self.cert_path,
             host_policy: self.host_policy,
@@ -1289,6 +1424,72 @@ mod tests {
     const NOT_A_REAL_CIPHERTEXT: &str = "not-a-real-ciphertext";
 
     #[test]
+    fn a_bearer_configuration_needs_no_username() {
+        let config = AtlassianConfig::builder()
+            .base_url("https://jira.example.com")
+            .host_policy(HostPolicy::Allowlist(vec!["jira.example.com".to_string()]))
+            .bearer_token("personal-access-token")
+            .build()
+            .expect("a bearer token stands alone");
+        assert_eq!(config.auth_scheme, AuthScheme::Bearer);
+        assert_eq!(config.username, "");
+
+        assert!(AtlassianConfig::builder()
+            .base_url("https://co.atlassian.net")
+            .api_token("api-token")
+            .build()
+            .is_err());
+    }
+
+    #[test]
+    fn a_cloud_id_cannot_reshape_the_gateway_url() {
+        assert_eq!(
+            AtlassianConfig::gateway_url(" 1122-ab ").expect("a cloud id"),
+            "https://api.atlassian.com/ex/jira/1122-ab"
+        );
+        for bad in ["", "a/b", "../x", "a?b", "a b"] {
+            assert!(AtlassianConfig::gateway_url(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn the_environment_can_select_the_bearer_scheme() {
+        let _url = EnvGuard::set("JIRA_URL", "https://api.atlassian.com/ex/jira/1122");
+        let _token = EnvGuard::set("JIRA_API_TOKEN", "service-account-token");
+        let _username = EnvGuard::unset("JIRA_USERNAME");
+        let _default = EnvGuard::unset("JIRA_AUTH_SCHEME");
+        assert!(
+            AtlassianConfig::from_env().is_err(),
+            "Basic needs a username"
+        );
+
+        let _scheme = EnvGuard::set("JIRA_AUTH_SCHEME", "Bearer");
+        let config = AtlassianConfig::from_env().expect("bearer needs none");
+        assert_eq!(config.auth_scheme, AuthScheme::Bearer);
+
+        let _bad = EnvGuard::set("JIRA_AUTH_SCHEME", "digest");
+        assert!(AtlassianConfig::from_env().is_err());
+    }
+
+    #[test]
+    fn only_an_allowlisted_host_outside_atlassian_cloud_is_a_data_center() {
+        let config = |url: &str, policy: HostPolicy| {
+            AtlassianConfig::new(url.to_string(), "user".to_string(), "token")
+                .expect("parses")
+                .with_host_policy(policy)
+        };
+        let allow = |host: &str| HostPolicy::Allowlist(vec![host.to_string()]);
+
+        assert!(
+            config("https://jira.example.com/jira", allow("jira.example.com")).is_data_center()
+        );
+        assert!(!config("https://co.atlassian.net", allow("co.atlassian.net")).is_data_center());
+        assert!(!config("https://co.atlassian.net", HostPolicy::AtlassianCloud).is_data_center());
+        assert!(!config("http://127.0.0.1:1", HostPolicy::Loopback).is_data_center());
+    }
+
+    #[test]
     fn test_config_creation() {
         let config = AtlassianConfig::new(
             "https://test.atlassian.net".to_string(),
@@ -1537,6 +1738,7 @@ mod tests {
             EnvGuard::unset("ENV_FILE_ENCRYPTED_PATH"),
             EnvGuard::unset("JIRA_VERIFY_SSL"),
             EnvGuard::unset("JIRA_HOST_POLICY"),
+            EnvGuard::unset("JIRA_AUTH_SCHEME"),
         ]
     }
 

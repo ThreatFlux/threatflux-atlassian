@@ -8,31 +8,33 @@
 [![Security](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/security.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/security.yml)
 [![Docs contract](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/docs.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/docs.yml)
 
-A Rust workspace for Jira Cloud automation: a reusable REST SDK, an operator CLI, and a config-driven GitHub Action.
+A Rust workspace for Atlassian Cloud automation: a reusable REST SDK for Jira, Confluence and Service Management, an operator CLI, and a config-driven GitHub Action.
 The SDK is the primary library surface; the CLI and Action build on it.
 
 > [!IMPORTANT]
 > This independent, community-maintained project is not affiliated with, endorsed by, or sponsored by Atlassian.
 
-> [!WARNING]
-> The `remote` API is **not usable with Atlassian's current Rovo MCP service**. It targets
-> `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped supporting after June 30, 2026. Atlassian now documents
-> a Streamable HTTP endpoint and a different authorization flow. See [Remote MCP status](#remote-mcp-status) and
-> [Atlassian's migration notice](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
-
 ## Choose a Surface
 
 | Surface | Package | Use it for | Status |
 | --- | --- | --- | --- |
-| Rust SDK | [`threatflux-atlassian-sdk`](crates/threatflux-atlassian-sdk/) | Direct Jira Cloud REST API v2 integrations | Supported path |
+| Rust SDK | [`threatflux-atlassian-sdk`](crates/threatflux-atlassian-sdk/) | Jira, Confluence and Service Management integrations | Supported path |
 | CLI | [`threatflux-atlassian-cli`](crates/threatflux-atlassian-cli/) | Operator-driven Jira workflows | Built on the direct SDK |
 | GitHub Action | [`threatflux-atlassian-action`](crates/threatflux-atlassian-action/) | Event-to-Jira automation from committed rules | Built on the direct SDK |
-| Legacy Remote MCP module | `AtlassianRemoteClient` | API evaluation and migration work only | Incompatible with the current Atlassian endpoint |
 
-The direct SDK covers issue retrieval, creation and field updates; comments; assignments; issue links; attachments;
-changelogs; workflow transitions; individual project lookup; users; and field discovery. It also retains legacy JQL
-search and non-paginated project-list helpers with the upstream-deprecation caveats below. It does not claim complete
-coverage of Jira, Confluence, Compass, Jira Software, or Jira Service Management.
+### What the SDK covers
+
+| Product | Reached with | Covers |
+| --- | --- | --- |
+| Jira, REST v2 | `client` | Everyday issue work with plain-text descriptions, JQL search, projects, users, fields |
+| Jira, REST v3 | `client.v3()` | Issues, comments, worklogs, links, attachments, transitions, projects, versions, components, filters, bulk operations and webhooks, with rich text |
+| Jira Software | `client.agile()` | Boards, sprints, epics, backlogs, ranking and estimates |
+| Confluence | `client.confluence()` | Spaces, pages, blog posts, comments, attachments, labels, properties, tasks and CQL search |
+| Jira Service Management | `client.service_management()` | Service desks, request types, requests, approvals, SLAs, queues, customers and organizations |
+| Anything else | `client.request()` | Any endpoint, with the same credentials, host policy, retries and errors |
+
+Assets, organization administration, Bitbucket and Compass have no typed methods. Endpoints that take the same
+credentials are reachable through `client.request()`.
 
 ## Installation
 
@@ -76,24 +78,28 @@ The same source is compiled as [`quickstart.rs`](crates/threatflux-atlassian-sdk
 cargo run -p threatflux-atlassian-sdk --example quickstart
 ```
 
-`AtlassianClient` sends Basic authentication using the account email and API token to Jira REST API v2 under
-`JIRA_URL`. Atlassian recommends this form of authentication for personal scripts, bots, and other ad-hoc calls; review
-their [Basic auth guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/) before
-shipping a distributable integration.
+`AtlassianClient` sends Basic authentication using the account email and API token to the REST APIs under
+`JIRA_URL`. OAuth access tokens, service account tokens and API tokens with scopes work as well; see the
+[SDK configuration reference](docs/SDK_CONFIGURATION.md#bearer-tokens-and-the-api-gateway). Atlassian recommends Basic
+authentication for personal scripts, bots, and other ad-hoc calls; review their
+[Basic auth guidance](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/) before shipping a
+distributable integration, and use OAuth 2.0 through the SDK's `AuthManager` for one.
 
-## Legacy Jira Search and Project Listing
+## Search and Project Listing
 
-> [!WARNING]
-> `search_issues` and `get_project_issues` call `GET /rest/api/2/search`, which Atlassian marks as currently being
-> removed. `get_projects` calls the deprecated, non-paginated `GET /rest/api/2/project` route. These helpers are retained
-> for compatibility and are not recommended foundations for new integrations.
+`search_issues`, `get_project_issues` and `get_projects` keep their offset-shaped signatures and run on Jira's current
+routes. Atlassian removed `GET /rest/api/2/search` and deprecated `GET /rest/api/2/project`, so on Jira Cloud the SDK
+walks `POST /rest/api/2/search/jql` and `GET /rest/api/2/project/search` instead. Three differences are worth planning
+for:
 
-Atlassian's current replacements are enhanced issue search at `GET` or `POST /rest/api/2/search/jql` and paginated
-project search at `GET /rest/api/2/project/search`. The SDK does not yet model their current pagination and response
-types; use an implementation of those endpoints for new search/listing work and track equivalent SDK implementation
-before migrating. See Atlassian's [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
+- `start_at` costs what it skips, because the search endpoint pages by token only;
+- `total` is exact when the results reach the last match, and Jira's approximate count otherwise;
+- a query needs a search restriction, so `ORDER BY created DESC` on its own is refused.
+
+For new code prefer `search_jql`, `search_cursor` and `search_projects`, which expose the pages directly. A Data Center
+host admitted through `JIRA_HOST_POLICY=allowlist:<host>` is still asked through the older routes, which Data Center
+serves. See Atlassian's [issue-search reference](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/)
 and [project endpoint deprecation notice](https://developer.atlassian.com/cloud/jira/platform/deprecation-notice-removal-of-get-filters-and-get-all-projects/).
-Other direct Jira operations remain the supported path in this workspace.
 
 ## Configuration and Operational Behavior
 
@@ -103,6 +109,7 @@ Other direct Jira operations remain the supported path in this workspace.
 | `JIRA_URL` | Required | Jira site URL. HTTPS is required unconditionally; nothing in the environment can relax it. |
 | `JIRA_USERNAME` | Required | Atlassian account email used in the Basic auth header. |
 | `JIRA_API_TOKEN` | Required | Atlassian API token; never use the account password. |
+| `JIRA_AUTH_SCHEME` | `basic` | `bearer` sends `JIRA_API_TOKEN` as a bearer token and needs no `JIRA_USERNAME`. |
 | `JIRA_TIMEOUT` | `60` seconds | Whole-request timeout. Invalid values return a configuration error. |
 | `JIRA_HOST_POLICY` | `atlassian-cloud` | Where the credential may be sent: `atlassian-cloud`, or `allowlist:<host>[,<host>]` for Data Center. The `loopback` token is refused. |
 | `JIRA_VERIFY_SSL` | `true` | Read only in order to refuse a downgrade: a value meaning *disabled* (`false`, `0`, `no`, `off`) is a hard configuration error. |
@@ -133,21 +140,12 @@ The direct client uses rustls and intentionally disables system proxy discovery 
 supported. See the [SDK configuration reference](docs/SDK_CONFIGURATION.md) for precedence, encrypted variable names,
 TLS details, retry semantics, and logging caveats.
 
-## Remote MCP Status
+## Remote MCP
 
-`AtlassianRemoteClient` is retained as an experimental legacy surface so existing users can assess migration work. Do
-not select the `remote` feature expecting a working connection to today's Atlassian Rovo MCP service:
-
-- it hard-codes the retired `/v1/sse` endpoint and sends a single JSON-RPC `POST` rather than implementing the current
-  Streamable HTTP transport;
-- it generates an authorization URL, but does not start a local callback server or open a browser;
-- callers must capture the authorization `code` and `state`, then call `complete_auth` themselves;
-- access and refresh tokens are held only in memory, are not persisted, and refresh is not automatic;
-- Jira, Confluence, and Compass convenience methods construct proposed JSON-RPC payloads but are not verified against
-  the current Atlassian service.
-
-Follow Atlassian's [current Rovo MCP setup documentation](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/)
-for a supported MCP client. The direct Jira REST client is the supported path in this crate.
+`AtlassianRemoteClient` was removed. It only spoke to `https://mcp.atlassian.com/v1/sse`, which Atlassian stopped
+serving after [June 30, 2026](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-oauth-2-1/).
+Use the SDK's REST methods for the same Jira and Confluence data, or a general MCP client with Atlassian's
+[current Rovo MCP server](https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/).
 
 ## CLI
 
@@ -170,9 +168,8 @@ tflux-atlassian issue-comment-add KAN-123 --body-file ./review.md
 tflux-atlassian issue-transition KAN-123 --status "In Progress"
 ```
 
-`issue-search`, `project-issues`, and `projects-list` use the legacy endpoints described in
-[Legacy Jira Search and Project Listing](#legacy-jira-search-and-project-listing). Treat those commands as compatibility
-tools while planning migration to Atlassian's current endpoints.
+`issue-search`, `project-issues`, and `projects-list` run on Jira's current endpoints. See
+[Search and Project Listing](#search-and-project-listing) for what `--start` and `total` mean there.
 
 See the [CLI README](crates/threatflux-atlassian-cli/README.md) and [usage guide](docs/USAGE.md) for all operator
 commands and secret-handling options.
@@ -180,8 +177,8 @@ commands and secret-handling options.
 ## GitHub Action
 
 The Docker action evaluates a committed rules file against the GitHub issue event, deduplicates matching work, and can
-create a Jira issue through the direct SDK. Its deduplication query currently uses the legacy `search_issues` helper and
-therefore inherits its upstream-removal risk; issue creation uses the supported direct issue endpoint.
+create a Jira issue through the direct SDK. Deduplication walks `client.search_cursor` against
+`POST /rest/api/3/search/jql`, and issue creation uses the v3 issue endpoint.
 
 Keep credentials in repository or organization secrets and pin the action to a reviewed full commit SHA in production:
 
@@ -236,7 +233,7 @@ make docs-check
 make ci
 ```
 
-The workspace pins Rust 1.99.0 for development and CI while checking the 1.97.1 MSRV separately. See
+The workspace pins Rust 1.101.0 for development and CI while checking the 1.97.1 MSRV separately. See
 [`Makefile`](Makefile) for focused formatting, lint, test, feature, rustdoc, security, and packaging targets.
 The [modernization record](docs/MODERNIZATION.md) documents verified versions,
 compatibility, and validation for the October 2026 update.
