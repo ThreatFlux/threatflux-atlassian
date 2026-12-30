@@ -264,7 +264,14 @@ impl TokenResponse {
 impl AccessToken {
     /// Whether both were issued by the same exchange.
     fn is_same_as(&self, other: &Self) -> bool {
-        self.access_token.expose_secret() == other.access_token.expose_secret()
+        fn secrets(token: &AccessToken) -> (&str, Option<&str>) {
+            let refresh_token = token.refresh_token.as_ref();
+            (
+                token.access_token.expose_secret(),
+                refresh_token.map(SecretString::expose_secret),
+            )
+        }
+        secrets(self) == secrets(other)
     }
 }
 
@@ -300,6 +307,26 @@ impl Session {
         } else {
             Err(AtlassianError::auth(
                 "The session was superseded by a sign-out or another sign-in, so the token obtained for it was discarded",
+            ))
+        }
+    }
+
+    /// Takes the sign-in that `callback` completes, and returns its PKCE secret.
+    ///
+    /// The code in the callback works once, so one caller gets it. A callback that does
+    /// not match leaves the sign-in waiting for the one that does.
+    fn claim(&mut self, callback: &AuthorizationResponse) -> Result<SecretString> {
+        let pending = self.pending.take().ok_or_else(|| {
+            AtlassianError::auth(
+                "No state to check the callback against: no sign-in is waiting for one",
+            )
+        })?;
+        if callback.state.as_ref() == Some(&pending.state) {
+            Ok(pending.code_verifier)
+        } else {
+            self.pending = Some(pending);
+            Err(AtlassianError::auth(
+                "Invalid state parameter - possible CSRF attack",
             ))
         }
     }
@@ -507,10 +534,14 @@ impl AuthManager {
 
     /// Exchange authorization code for access token
     ///
+    /// The code works once, so the first callback that matches the sign-in uses it up,
+    /// whether or not the exchange succeeds. After an error, start again with a new
+    /// [URL](Self::generate_authorization_url).
+    ///
     /// # Errors
     ///
     /// [`AtlassianError::Authentication`] if the callback does not match the sign-in, if
-    /// that sign-in is complete or was ended by [`clear_token`](Self::clear_token), if
+    /// that sign-in has been used or was ended by [`clear_token`](Self::clear_token), if
     /// Atlassian refuses the code, or if a sign-out or another sign-in overtook this one. Otherwise whatever the transport returns.
     pub async fn exchange_code_for_token(
         &self,
@@ -530,21 +561,10 @@ impl AuthManager {
     ) -> Result<AccessToken> {
         info!("Exchanging authorization code for access token");
 
-        // One read, so that the callback is checked against the session it would end.
-        let (started, pending) = {
-            let session = self.session.read().await;
-            (session.number, session.pending.clone())
+        let (started, code_verifier) = {
+            let mut session = self.session.write().await;
+            (session.number, session.claim(&auth_response)?)
         };
-        let pending = pending.ok_or_else(|| {
-            AtlassianError::auth(
-                "No state to check the callback against: no sign-in is waiting for one",
-            )
-        })?;
-        if auth_response.state.as_ref() != Some(&pending.state) {
-            return Err(AtlassianError::auth(
-                "Invalid state parameter - possible CSRF attack",
-            ));
-        }
 
         let request = TokenRequest {
             grant_type: "authorization_code",
@@ -552,7 +572,7 @@ impl AuthManager {
             client_secret: self.client_secret(),
             code: Some(auth_response.code.expose_secret()),
             redirect_uri: Some(self.config.redirect_uri.as_str()),
-            code_verifier: Some(pending.code_verifier.expose_secret()),
+            code_verifier: Some(code_verifier.expose_secret()),
             refresh_token: None,
         };
         let access_token = self
@@ -1014,6 +1034,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_renewal_that_keeps_the_access_token_is_still_seen() {
+        let (manager, mock, endpoint) = rotating().await;
+        let held = manager.refresh_at(&endpoint).await.unwrap();
+        let mut renewed = held.clone();
+        renewed.refresh_token = Some(SecretString::from("rt-other"));
+        assert!(!renewed.is_same_as(&held));
+        assert!(held.is_same_as(&held.clone()));
+
+        // The refresh reads the session, then waits for the renewal under way here.
+        let under_way = manager.renewal.lock().await;
+        let renew = async {
+            manager.session.write().await.token = Some(renewed);
+            drop(under_way);
+        };
+        let (seen, ()) = tokio::join!(manager.refresh_at(&endpoint), renew);
+
+        let seen = seen.unwrap().refresh_token.unwrap();
+        assert_eq!(seen.expose_secret(), "rt-other");
+        assert_eq!(mock.journal().await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_token_endpoint_that_never_answers_blocks_nobody_for_good() {
         use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
 
@@ -1112,6 +1154,29 @@ mod tests {
 
         // A completed sign-in is not completed twice.
         assert_refused(&manager, server, callback_of(&fresh), "No state").await;
+        assert!(manager.is_token_valid().await);
+    }
+
+    #[tokio::test]
+    async fn overlapping_callbacks_send_the_code_once() {
+        use threatflux_atlassian_testkit::jira_mock::{JiraMock, Step};
+
+        let mock = JiraMock::start().await;
+        let late = Step::json(200, &serde_json::json!({"access_token": "at-1"}))
+            .delay(Duration::from_millis(200));
+        mock.stub("POST", "/oauth/token", late).await;
+        let endpoint = Url::parse(&mock.url("/oauth/token")).unwrap();
+        let mut manager = manager();
+        let url = manager.generate_authorization_url().unwrap();
+
+        let (one, two) = tokio::join!(
+            manager.exchange_at(&endpoint, callback_of(&url)),
+            manager.exchange_at(&endpoint, callback_of(&url))
+        );
+
+        assert_eq!(one.unwrap().access_token.expose_secret(), "at-1");
+        assert!(two.unwrap_err().to_string().contains("No state"));
+        assert_eq!(mock.journal().await.len(), 1);
         assert!(manager.is_token_valid().await);
     }
 

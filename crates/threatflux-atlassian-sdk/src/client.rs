@@ -20,7 +20,7 @@ use crate::types::{
 use crate::v3::JiraV3;
 use base64::prelude::*;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
-use reqwest::{multipart, redirect, Certificate, Client, ClientBuilder, Method, Response};
+use reqwest::{multipart, redirect, retry, Certificate, Client, ClientBuilder, Method, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -272,7 +272,12 @@ impl Transport {
         // A redirected write is worse than a failed one: a 302 turns a POST into a
         // GET that succeeds without having changed anything, and a 307 carries the
         // body to a host that no policy checked.
-        let client = build(client_builder.redirect(redirect::Policy::none()))?;
+        // Sends each request once: a retry is this crate's decision, and never of a write.
+        let client = build(
+            client_builder
+                .redirect(redirect::Policy::none())
+                .retry(retry::never()),
+        )?;
         let reader = build(Self::client_builder(&config)?.redirect(Self::read_redirects()))?;
 
         Ok(Self {
