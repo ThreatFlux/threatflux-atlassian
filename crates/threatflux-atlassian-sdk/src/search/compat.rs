@@ -166,7 +166,7 @@ impl AtlassianClient {
             None => self
                 .approximate_issue_count(jql)
                 .await
-                .inspect_err(|error| warn!("Counting the matches failed: {error}"))
+                .inspect_err(|error| warn!("Counting the matches failed: {}", error.for_log()))
                 .map_or(0, |count| usize::try_from(count).unwrap_or(usize::MAX))
                 .max(window.seen.saturating_add(1)),
         };

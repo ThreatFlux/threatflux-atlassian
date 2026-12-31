@@ -9,6 +9,12 @@ the notes of its GitHub Release.
 
 ## [Unreleased]
 
+### Security
+
+- `health_check`, `create_issue` when it cannot read the new issue back, and `search_issues` when the count fails log
+  only the HTTP status of the failure. With `DiagnosticsPolicy::JiraErrorFields` or `IncludeBody` they also logged
+  Jira's error messages, which are meant for the returned error alone.
+
 ## [0.8.0] - 2026-12-30
 
 ### Changed

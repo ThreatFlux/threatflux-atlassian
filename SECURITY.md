@@ -84,8 +84,7 @@ This project contains security-relevant capabilities:
 The direct SDK sends an Atlassian account email and API token with Basic authentication. Use a least-privilege account,
 rotate tokens, and keep certificate verification enabled. `AtlassianConfig` cannot be serialized, and its `Debug` output
 redacts the token. By default neither an error nor the log carries text from a response body. A caller that opts in through
-`DiagnosticsPolicy` gets that text in the returned error, and `create_issue` and `health_check` also log Jira's error
-messages then.
+`DiagnosticsPolicy` gets that text in the returned error only; the SDK does not log it under any policy.
 
 OAuth access tokens, refresh tokens and the client secret are held in memory only and redacted from `Debug` output.
 Storing them safely between runs is up to the application.
