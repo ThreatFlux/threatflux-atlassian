@@ -1060,7 +1060,10 @@ impl AtlassianClient {
         let issue_key = self.create_issue_key(request).await?;
 
         self.get_issue(&issue_key).await.map_err(|cause| {
-            error!("Issue {issue_key} was created but could not be read back: {cause}");
+            error!(
+                "Issue {issue_key} was created but could not be read back: {}",
+                cause.for_log()
+            );
             AtlassianError::IssueCreatedUnread {
                 issue_key,
                 cause: Box::new(cause),
@@ -1399,7 +1402,7 @@ impl AtlassianClient {
                 Ok(true)
             }
             Err(e) => {
-                error!("Health check failed: {}", e);
+                error!("Health check failed: {}", e.for_log());
                 Err(e)
             }
         }
@@ -2543,6 +2546,93 @@ mod tests {
             !log.contains(DETAIL),
             "the opt-in widens the error, not the log: {log}"
         );
+    }
+
+    #[test]
+    fn test_an_opt_in_never_widens_the_lines_methods_log_about_a_failure() {
+        // The transport's own line is metadata under every policy. These methods
+        // log the failure once more, and must hold to the same rule.
+        const MARKER: &str = "jira-response-text-that-must-not-reach-a-log";
+
+        for policy in [
+            DiagnosticsPolicy::JiraErrorFields,
+            DiagnosticsPolicy::IncludeBody,
+        ] {
+            let (results, log) = capture_async(async {
+                let server = MockServer::start().await;
+                Mock::given(method("POST"))
+                    .and(path("/rest/api/2/issue"))
+                    .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                        "id": "10001",
+                        "key": "TEST-123",
+                        "self": "https://example.atlassian.net/rest/api/2/issue/10001"
+                    })))
+                    .mount(&server)
+                    .await;
+                Mock::given(path("/rest/api/2/search/jql"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                        "issues": [{
+                            "id": "10001",
+                            "key": "TEST-123",
+                            "fields": {
+                                "summary": "A summary",
+                                "issuetype": {"id": "1", "name": "Task", "subtask": false},
+                                "status": {"id": "1", "name": "Open"},
+                                "project": {"id": "1", "key": "TEST", "name": "Test"},
+                                "labels": []
+                            }
+                        }],
+                        "nextPageToken": "more"
+                    })))
+                    .mount(&server)
+                    .await;
+                Mock::given(wiremock::matchers::any())
+                    .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                        "errorMessages": [MARKER],
+                        "errors": {"summary": MARKER}
+                    })))
+                    .mount(&server)
+                    .await;
+
+                let client = create_mock_client(&server).with_diagnostics(policy);
+                let request = CreateIssueRequest {
+                    fields: CreateIssueFields {
+                        project: ProjectReference::by_key("TEST"),
+                        summary: "A summary".to_string(),
+                        issue_type: IssueTypeReference::by_name("Task"),
+                        description: None,
+                        assignee: None,
+                        priority: None,
+                        labels: None,
+                        components: None,
+                        parent: None,
+                        custom_fields: HashMap::new(),
+                    },
+                };
+                (
+                    client.health_check().await,
+                    client.create_issue(request).await,
+                    client.search_issues("project = TEST", 0, 1).await,
+                )
+            });
+
+            let (health, created, searched) = results;
+            let unread = created.unwrap_err();
+            assert!(matches!(unread, AtlassianError::IssueCreatedUnread { .. }));
+            for error in [health.unwrap_err(), unread] {
+                assert!(error.to_string().contains(MARKER), "{policy:?}: {error}");
+            }
+            assert_eq!(searched.unwrap().total, 2, "the count's floor stands in");
+
+            assert!(!log.contains(MARKER), "{policy:?}: log was: {log}");
+            for line in [
+                "Health check failed: HTTP 400",
+                "Issue TEST-123 was created but could not be read back: HTTP 400",
+                "Counting the matches failed: HTTP 400",
+            ] {
+                assert!(log.contains(line), "{policy:?}: log was: {log}");
+            }
+        }
     }
 
     #[test]

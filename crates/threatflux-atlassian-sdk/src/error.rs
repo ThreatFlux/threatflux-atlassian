@@ -745,6 +745,18 @@ impl AtlassianError {
             _ => None,
         }
     }
+
+    /// Describes the failure for a log line, without anything Atlassian wrote.
+    ///
+    /// The message of an error that came from a response carries Jira's text once a
+    /// caller opted past [`DiagnosticsPolicy::MetadataOnly`]. That opt-in is about the
+    /// returned error, so a method that logs one uses this and never `Display`. Only
+    /// the status is named, because [`map_error_response`] has logged the rest.
+    pub(crate) fn for_log(&self) -> String {
+        self.diagnostics()
+            .and_then(|diagnostics| diagnostics.status)
+            .map_or_else(|| self.to_string(), |status| format!("HTTP {status}"))
+    }
 }
 
 /// Longest sanitized destination retained in a transport error message, in characters.

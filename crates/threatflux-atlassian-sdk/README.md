@@ -188,7 +188,7 @@ All public operations return `threatflux_atlassian_sdk::Result<T>` with `Atlassi
 - `401`, `403`, `404`, and `429` become authentication, permission, not-found, and rate-limit variants;
 - other Jira non-success responses become `JiraApi`, carrying status and `Retry-After` but **not** the response body:
   releasing the body requires opting into `DiagnosticsPolicy::JiraErrorFields` or `IncludeBody` via
-  `AtlassianClient::with_diagnostics`, and no policy writes the full body to a log;
+  `AtlassianClient::with_diagnostics`, and no policy writes any of the body to a log;
 - reqwest failures become `Http`; JSON decoding and local validation use separate variants;
 - `is_retryable()` recognizes `RateLimit`, `Timeout`, and `Http` errors with status 500 or greater. A Jira 5xx response
   mapped to `JiraApi` is not classified as retryable by that helper.
@@ -311,11 +311,11 @@ Call the REST methods in this crate instead, or point a general MCP client at At
 
 `AtlassianConfig`, `AccessToken`, and the OAuth token types implement `Debug` but deliberately not `Serialize`, and
 their credential fields are `SecretString`, so `Debug` is redacted and serializing one is a compile error. Jira error
-response bodies are **not** included in errors or logs unless you opt into `DiagnosticsPolicy::JiraErrorFields` or
-`IncludeBody` via `AtlassianClient::with_diagnostics`. Then Jira's error messages are part of the returned error, and
-`health_check` and `create_issue` can log them. Prefer least-privilege service accounts, rotate API tokens, keep certificate verification on,
-and avoid committing plaintext or encrypted secrets alongside their private keys. Report vulnerabilities through the
-repository's [security policy](https://github.com/ThreatFlux/threatflux-atlassian/security/policy).
+response bodies are **never** logged, and are not included in errors unless you opt into
+`DiagnosticsPolicy::JiraErrorFields` or `IncludeBody` via `AtlassianClient::with_diagnostics`. If you do, take care
+where your own code logs a returned error. Prefer least-privilege service accounts, rotate API tokens, keep certificate
+verification on, and avoid committing plaintext or encrypted secrets alongside their private keys. Report vulnerabilities
+through the repository's [security policy](https://github.com/ThreatFlux/threatflux-atlassian/security/policy).
 
 ## License
 
