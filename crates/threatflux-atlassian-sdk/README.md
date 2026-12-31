@@ -170,17 +170,15 @@ behavior. Certificate verification is controlled at runtime by `AtlassianConfig`
 | `encrypted-env` | `full` | Compiles the FluxEncrypt decrypt path and the `dotenvy` env-file loader. |
 <!-- END FEATURES -->
 
-Turning `encrypted-env` off drops the `fluxencrypt` and `dotenvy` dependencies, and with them `rsa` 0.9.x
-([RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071), which has no patched release). The
+Turning `encrypted-env` off drops the `fluxencrypt` and `dotenvy` dependencies, and with them `rsa`. The
 `*_ENCRYPTED`, `ENV_FILE_ENCRYPTED`, and `ENV_FILE_ENCRYPTED_PATH` variables are then unresolvable: a ciphertext that
 would otherwise have to be decrypted is a hard `AtlassianError::Configuration` naming the feature, rather than a silent
 downgrade that would remove encryption-at-rest from a deployment that still believed it had it. Plaintext precedence
 still applies, so a cleartext `JIRA_API_TOKEN` alongside a `*_ENCRYPTED` value wins as it always does; and a bare
 `*_PRIVATE_KEY` with no ciphertext to decrypt is inert in either build.
 
-```toml
-[dependencies]
-threatflux-atlassian-sdk = { version = "0.6", default-features = false, features = ["direct", "remote"] }
+```bash
+cargo add threatflux-atlassian-sdk --no-default-features
 ```
 
 ## Errors, Retries, and Rate Limits
@@ -190,7 +188,7 @@ All public operations return `threatflux_atlassian_sdk::Result<T>` with `Atlassi
 - `401`, `403`, `404`, and `429` become authentication, permission, not-found, and rate-limit variants;
 - other Jira non-success responses become `JiraApi`, carrying status and `Retry-After` but **not** the response body:
   releasing the body requires opting into `DiagnosticsPolicy::JiraErrorFields` or `IncludeBody` via
-  `AtlassianClient::with_diagnostics`, and no policy ever writes it to a log;
+  `AtlassianClient::with_diagnostics`, and no policy writes the full body to a log;
 - reqwest failures become `Http`; JSON decoding and local validation use separate variants;
 - `is_retryable()` recognizes `RateLimit`, `Timeout`, and `Http` errors with status 500 or greater. A Jira 5xx response
   mapped to `JiraApi` is not classified as retryable by that helper.
@@ -230,6 +228,14 @@ workflow-settable inputs.
 
 ## Breaking Changes
 
+These need a code or configuration change. The
+[changelog](https://github.com/ThreatFlux/threatflux-atlassian/blob/main/CHANGELOG.md) has the details.
+
+- **SDK 0.8.0 removes `AtlassianRemoteClient` and `McpAuthHandler`.** See [Remote MCP](#remote-mcp).
+- **SDK 0.8.0 adds public fields.** `AtlassianConfig` gained `auth_scheme` and `OAuthConfig` gained `client_secret`; build
+  them with `new` or `builder` instead of a struct literal. `AtlassianError::RateLimit`, `NotFound` and
+  `PermissionDenied` gained `diagnostics`, so a pattern that names every member needs `..`.
+- **SDK 0.8.0 refuses a redirected write.** It used to become a `GET` that changed nothing and reported success.
 - **SDK 0.6.0 moves `AccessToken::expires_at` to `Option<OAuthTimestamp>`.** Parse existing timestamp text
   with `text.parse::<threatflux_atlassian_sdk::OAuthTimestamp>()`. To migrate a Chrono value in
   Rust, pass its `timestamp()` and `timestamp_subsec_nanos()` to `OAuthTimestamp::from_unix_parts`.
@@ -305,9 +311,9 @@ Call the REST methods in this crate instead, or point a general MCP client at At
 
 `AtlassianConfig`, `AccessToken`, and the OAuth token types implement `Debug` but deliberately not `Serialize`, and
 their credential fields are `SecretString`, so `Debug` is redacted and serializing one is a compile error. Jira error
-response bodies are **not** included in errors and are never logged: releasing one requires opting into
-`DiagnosticsPolicy::JiraErrorFields` or `IncludeBody` via `AtlassianClient::with_diagnostics`, and even then only into
-the returned error. Prefer least-privilege service accounts, rotate API tokens, keep certificate verification on,
+response bodies are **not** included in errors or logs unless you opt into `DiagnosticsPolicy::JiraErrorFields` or
+`IncludeBody` via `AtlassianClient::with_diagnostics`. Then Jira's error messages are part of the returned error, and
+`health_check` and `create_issue` can log them. Prefer least-privilege service accounts, rotate API tokens, keep certificate verification on,
 and avoid committing plaintext or encrypted secrets alongside their private keys. Report vulnerabilities through the
 repository's [security policy](https://github.com/ThreatFlux/threatflux-atlassian/security/policy).
 

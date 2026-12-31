@@ -68,7 +68,7 @@ We consider security research conducted in good faith to be authorized. We will 
 ### CI/CD Security
 
 - Pinned GitHub Action versions (SHA)
-- Secret scanning enabled
+- Secret scanning with TruffleHog and Gitleaks
 - SBOM generation for releases
 - Container image signing
 
@@ -79,11 +79,13 @@ This project contains security-relevant capabilities:
 - Jira automation against production Atlassian Cloud tenants
 - API-token based authentication flows
 - OAuth 2.0 (3LO) code exchange and token refresh
-- reusable request/response models that may be embedded in other ThreatFlux services
+- Encrypted credential and env-file inputs through FluxEncrypt
 
 The direct SDK sends an Atlassian account email and API token with Basic authentication. Use a least-privilege account,
-rotate tokens, keep certificate verification enabled, and do not log or serialize `AtlassianConfig`. Jira error bodies
-can also reach error-level tracing output.
+rotate tokens, and keep certificate verification enabled. `AtlassianConfig` cannot be serialized, and its `Debug` output
+redacts the token. By default neither an error nor the log carries text from a response body. A caller that opts in through
+`DiagnosticsPolicy` gets that text in the returned error, and `create_issue` and `health_check` also log Jira's error
+messages then.
 
 OAuth access tokens, refresh tokens and the client secret are held in memory only and redacted from `Debug` output.
 Storing them safely between runs is up to the application.

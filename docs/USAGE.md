@@ -190,7 +190,7 @@ make sbom
 make ci
 ```
 
-## Release Notes
+## Releases and Container Image
 
 - Release artifacts are built around the CLI binary `tflux-atlassian`.
 - GitHub release tags identify artifact/source releases and can differ from the Cargo package versions embedded in the
@@ -199,8 +199,9 @@ make ci
 - The container image embeds a CycloneDX SBOM at `/usr/share/doc/threatflux-atlassian/sbom.cdx.json`. The Docker
   workflow also keeps an SPDX SBOM of each pushed image as the `sbom.spdx.json` workflow artifact; it is not attached
   to the GitHub Release, so that job never needs write access to repository contents.
-- The container image runs on distroless Debian 13 (`gcr.io/distroless/cc-debian13:nonroot`) as uid 65532, with no
-  shell or package manager. Its entrypoint is `tini`, so pass the CLI as the command, for example
+- The container image holds static binaries, CA certificates and build records, and runs as uid 65532 with no shell or
+  package manager. See [Container images](ARCHITECTURE.md#container-images). Its entrypoint is `tini`, so pass the CLI as
+  the command, for example
   `docker run --rm ghcr.io/threatflux/threatflux-atlassian tflux-atlassian --help` (`app` is the same binary).
 - Release publishing verifies both crates with one multi-package `cargo publish --dry-run`, publishes the SDK, waits
   for crates.io index propagation, then publishes the CLI. A version that already exists on crates.io is skipped, and
@@ -263,7 +264,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ThreatFlux/threatflux-atlassian@<full-commit-sha> # Pin a reviewed commit in production
         with:
           config-path: .github/threatflux/jira-automation.yml
@@ -381,7 +382,9 @@ that rung and the canonical label are the same string, so the query carries it o
 
 #### Accepted by the schema, rejected until a later milestone
 
-Setting any of these fails the config load today. The error names the key and the milestone.
+Setting any of these fails the config load today. The error names the key and the milestone. M4 is the reconciliation
+engine, which is not written yet; [Architecture](ARCHITECTURE.md#action-identity-and-reconciliation) has the rules it will
+follow.
 
 <!-- BEGIN ACTION_CONFIG_GATED_KEYS -->
 | Key | Rejected until |
