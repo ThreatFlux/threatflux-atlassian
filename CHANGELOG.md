@@ -1,13 +1,15 @@
 # Changelog
 
 All notable changes to the ThreatFlux Atlassian workspace (`threatflux-atlassian-sdk`, `threatflux-atlassian-cli` and
-the Jira GitHub Action) are documented in this file. Releases before 0.5.2 are described by their GitHub Releases.
+the Jira GitHub Action) are documented in this file. Versions without a section here are described by their GitHub Releases.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The release workflow uses the section for a version as
 the notes of its GitHub Release.
 
 ## [Unreleased]
+
+## [0.8.0] - 2026-12-30
 
 ### Changed
 
@@ -105,7 +107,7 @@ the notes of its GitHub Release.
   that case, so a script that retries on failure no longer creates a duplicate.
 - `IssueStatus::category` is filled from `statusCategory`, the name Jira uses. It was always empty before.
 
-## [0.6.0]
+## [0.6.0] - 2026-11-22
 
 ### Changed
 

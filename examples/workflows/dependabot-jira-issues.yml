@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Create or dedupe Jira issue
-        uses: ThreatFlux/threatflux-atlassian@e030915305318b226066a85518e419c53237270e # v0.5.1; choose the desired release
+        uses: ThreatFlux/threatflux-atlassian@c94eff077e25dae80eb3cdf71784b08885d827c7 # v0.8.0; choose the desired release
         with:
           config-path: .github/threatflux/jira-automation.yml
         env:

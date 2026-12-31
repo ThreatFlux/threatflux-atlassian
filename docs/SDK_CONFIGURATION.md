@@ -236,8 +236,10 @@ How much of the response reaches you is governed by `DiagnosticsPolicy`, set wit
 | `JiraErrorFields` | Jira's `errorMessages` and `errors`, each bounded. | Metadata only. |
 | `IncludeBody` | The body, truncated to `BODY_LIMIT`. | Metadata only. |
 
-A response body reaches a log under no policy, and reaches an error only when the caller opts in. That default matters
-because tenant responses can contain issue details; opt in deliberately and review log sinks and retention when you do.
+The log line for a failed request is metadata under every policy. There is one exception to keep in mind once a caller
+opts in: `health_check`, and `create_issue` when it cannot read the new issue back, log the error's message, which then
+includes Jira's `errorMessages` and `errors`. The full body is never logged. Tenant responses can contain issue details, so
+opt in deliberately, and review log sinks and retention when you do.
 
 Transport failures (timeout, connection refused, body, decode) render as a failure kind plus the destination's scheme,
 host, port, and path. The query string is never included — it carries JQL, which after reconciliation carries dedupe

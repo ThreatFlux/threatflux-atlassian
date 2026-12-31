@@ -1,7 +1,7 @@
 # Contributing to threatflux-atlassian
 
-Thank you for your interest in contributing. This document covers the workflow for the shared Atlassian SDK and CLI
-workspace.
+Thank you for your interest in contributing. This document covers the workflow for the shared Atlassian SDK, CLI and
+Action workspace. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the crates fit together.
 
 ## Code of Conduct
 
@@ -63,13 +63,15 @@ feat: change API response format
 BREAKING CHANGE: Response now returns objects instead of arrays
 ```
 
+Below 1.0.0 a breaking change releases the next minor version.
+
 ## Pull Request Process
 
 1. **Title**: Use conventional commit format
 2. **Description**: Explain what and why
 3. **Tests**: Add tests for new functionality
 4. **Documentation**: Update relevant docs
-5. **Changelog**: Breaking changes should be noted
+5. **Changelog**: Note user-visible changes under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md), and mark breaking ones
 
 ### PR Checklist
 

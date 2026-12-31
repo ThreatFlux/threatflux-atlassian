@@ -212,7 +212,7 @@ complete feature contract.
 - [SDK configuration reference](docs/SDK_CONFIGURATION.md) — auth, environment precedence, TLS, retries, and secrets
 - [Usage guide](docs/USAGE.md) — SDK examples, CLI commands, and GitHub Action configuration
 - [API documentation](https://docs.rs/threatflux-atlassian-sdk) — public Rust types and methods
-- [README standards](docs/README_STANDARDS.md) — repository documentation conventions
+- [Architecture](docs/ARCHITECTURE.md) — crates, design decisions, and container images
 - [Contributing](CONTRIBUTING.md) and [security policy](SECURITY.md)
 
 ## Version and Release Channels
@@ -233,16 +233,15 @@ make docs-check
 make ci
 ```
 
-The workspace pins Rust 1.101.0 for development and CI while checking the 1.97.1 MSRV separately. See
-[`Makefile`](Makefile) for focused formatting, lint, test, feature, rustdoc, security, and packaging targets.
-The [modernization record](docs/MODERNIZATION.md) documents verified versions,
-compatibility, and validation for the October 2026 update.
+Development and CI use the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml), and CI checks the 1.97.1
+MSRV separately. See [`Makefile`](Makefile) for focused formatting, lint, test, feature, rustdoc, security, and packaging
+targets.
 
 ## Security
 
-Do not log `AtlassianConfig`, OAuth token values, Jira error bodies, or decrypted environment files. Keep TLS verification
-enabled, use least-privilege accounts and revocable API tokens, and implement application-level backoff for rate limits
-and transient failures. Report vulnerabilities privately according to [SECURITY.md](SECURITY.md).
+Do not log exposed token values, Jira error bodies, or decrypted environment files. Keep TLS verification enabled and use
+least-privilege accounts and revocable API tokens. The SDK retries reads only, so plan for a write that is rate limited or
+whose reply is lost. Report vulnerabilities privately according to [SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -1,18 +1,17 @@
 # threatflux-atlassian-cli
 
-CLI for Atlassian Jira workflows used by ThreatFlux.
+[![crates.io](https://img.shields.io/crates/v/threatflux-atlassian-cli.svg)](https://crates.io/crates/threatflux-atlassian-cli)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/ThreatFlux/threatflux-atlassian/blob/main/LICENSE)
+[![CI](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/ci.yml/badge.svg)](https://github.com/ThreatFlux/threatflux-atlassian/actions/workflows/ci.yml)
+
+Command-line client for Jira, built on `threatflux-atlassian-sdk`.
 
 This independent project is not affiliated with, endorsed by, or sponsored by Atlassian.
 
 ## Overview
 
-`threatflux-atlassian-cli` provides a command-line interface (binary: `tflux-atlassian`) on top of
-`threatflux-atlassian-sdk`.
-
-It supports day-to-day Jira operations plus local credential tooling (key generation and secret encryption) for secure
-environment management.
-
-The CLI currently focuses on direct Jira REST workflows built on top of the shared SDK.
+The binary, `tflux-atlassian`, covers day-to-day Jira operations and two local credential tools: key generation and
+secret encryption.
 
 `issue-search`, `project-issues` and `projects-list` run on Jira's current routes, `POST /rest/api/2/search/jql` and
 `GET /rest/api/2/project/search`. Earlier releases called `GET /rest/api/2/search`, which Atlassian removed, and
@@ -61,6 +60,8 @@ whatever host the same environment chose with `JIRA_URL`. Pass `--cert-path <PAT
 operator's deliberate choice in a way a workflow environment is not. The same rule governs `--host-policy loopback` and
 `--insecure`, neither of which any environment variable can select.
 
+The CLI also loads a `.env` file from the working directory or a parent directory. Variables that are already set win.
+
 CLI flags such as `--base-url`, `--username`, `--api-token`, `--timeout`, `--host-policy`, `--cert-path`, and
 `--insecure` can override env values.
 The underlying direct client uses rustls and disables system proxy discovery, so proxy environment variables are not
@@ -93,47 +94,47 @@ cargo build -p threatflux-atlassian-cli --release
 
 ```bash
 # Show authenticated Jira user profile
-./target/release/tflux-atlassian profile
+tflux-atlassian profile
 
 # Search issues; the query needs a restriction such as a project
-./target/release/tflux-atlassian issue-search --jql "project = SEC ORDER BY created DESC" --limit 25
+tflux-atlassian issue-search --jql "project = SEC ORDER BY created DESC" --limit 25
 
 # Get one issue
-./target/release/tflux-atlassian issue-get SEC-123
+tflux-atlassian issue-get SEC-123
 
 # Transition issue by status
-./target/release/tflux-atlassian issue-transition SEC-123 --status "In Progress"
+tflux-atlassian issue-transition SEC-123 --status "In Progress"
 
 # Add a standalone comment without transitioning the issue
-./target/release/tflux-atlassian issue-comment-add SEC-123 --body-file ./review.md
+tflux-atlassian issue-comment-add SEC-123 --body-file ./review.md
 
 # Find a Jira account and assign an existing issue
-./target/release/tflux-atlassian users-search --query "Example User"
-./target/release/tflux-atlassian issue-assign SEC-123 --account-id ACCOUNT_ID
+tflux-atlassian users-search --query "Example User"
+tflux-atlassian issue-assign SEC-123 --account-id ACCOUNT_ID
 
 # Update standard or custom fields from a typed update request
-./target/release/tflux-atlassian issue-update SEC-123 ./update.json
+tflux-atlassian issue-update SEC-123 ./update.json
 
 # Read comments and changelog with pagination
-./target/release/tflux-atlassian issue-comments SEC-123 --limit 25
-./target/release/tflux-atlassian issue-changelog SEC-123 --limit 25
+tflux-atlassian issue-comments SEC-123 --limit 25
+tflux-atlassian issue-changelog SEC-123 --limit 25
 
-# Link issues and attach validation evidence
-./target/release/tflux-atlassian issue-link-create \
+# Link issues and attach a file
+tflux-atlassian issue-link-create \
   --link-type Blocks --inward SEC-123 --outward SEC-456
-./target/release/tflux-atlassian issue-attachment-add SEC-123 ./evidence.txt
+tflux-atlassian issue-attachment-add SEC-123 ./report.txt
 
 # Generate key material
-./target/release/tflux-atlassian keygen --private-out ./jira.private.pem --public-out ./jira.public.pem
+tflux-atlassian keygen --private-out ./jira.private.pem --public-out ./jira.public.pem
 
 # Encrypt secret with public key
-./target/release/tflux-atlassian secret-encrypt \
+tflux-atlassian secret-encrypt \
   --public-key-path ./jira.public.pem \
   --secret-env JIRA_API_TOKEN \
   --output ./jira.token.enc
 ```
 
-All successful command outputs are emitted as JSON.
+Jira commands print JSON when they succeed. `keygen` and `secret-encrypt` print plain text.
 
 `issue-create` prints the stored issue. If Jira created it and the read that follows fails, the command still succeeds
 and prints the new `key` with a `read_back_error`, so a retry on failure cannot create a second issue.
@@ -149,15 +150,6 @@ and prints the new `key` with a `read_back_error`, so a retry on failure cannot 
     "assignee": { "accountId": "ACCOUNT_ID" }
   }
 }
-```
-
-## Crate Layout
-
-```text
-crates/threatflux-atlassian-cli/
-├── src/
-│   └── main.rs      # clap command definitions + command handlers
-└── Cargo.toml
 ```
 
 ## License

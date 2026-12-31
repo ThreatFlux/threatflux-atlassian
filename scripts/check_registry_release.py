@@ -13,7 +13,7 @@ if "fluxencrypt" in manifest.get("patch", {}).get("crates-io", {}):
         "on a root FluxEncrypt git patch, which does not propagate to published "
         "SDK consumers. Require an authorized fixed stable FluxEncrypt registry "
         "release, remove this temporary patch, and revalidate package verification "
-        "before releasing this workspace. See docs/security/dependency-security-rollup.md."
+        "before releasing this workspace."
     )
 dependency = manifest.get("workspace", {}).get("dependencies", {}).get("fluxencrypt", "")
 requirement = dependency if isinstance(dependency, str) else dependency.get("version", "")
