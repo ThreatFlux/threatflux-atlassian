@@ -9,6 +9,8 @@ the notes of its GitHub Release.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-31
+
 ### Security
 
 - `health_check`, `create_issue` when it cannot read the new issue back, and `search_issues` when the count fails log
