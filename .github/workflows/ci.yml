@@ -85,6 +85,9 @@ jobs:
       - name: Check image scan gate
         run: python3 -m unittest discover -s scripts -p test_scan_image_platforms.py
 
+      - name: Check registry release gate
+        run: python3 -m unittest discover -s scripts -p test_check_registry_release.py
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
