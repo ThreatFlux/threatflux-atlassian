@@ -426,9 +426,9 @@ than before, such as its summary instead of a label, nothing is changed and the 
 A failed step can be run again. GitHub then sends the original event, which can be older than what Jira shows, so a
 rule that updates stores the time of the event in the issue property `threatflux.source-event`, in the same request as
 the fields, when it creates an issue and when it updates one. An event of the same GitHub issue with an earlier time
-then rewrites no fields. GitHub gives whole seconds, so of two edits within one second, running the first again can
-restore its older fields. An event of another GitHub issue that shares the Jira issue, which `identity: fields`
-allows, still does. Each comment ends with a `tflux-delivery-` marker, and a run that finds its marker adds no second
+then rewrites no fields. An event of another GitHub issue that shares the Jira issue, which `identity: fields` allows,
+still does. GitHub gives whole seconds, so of two edits within one second, running the first again can restore its
+older fields. Each comment ends with a `tflux-delivery-` marker, and a run that finds its marker adds no second
 comment. Both checks cover every issue that matched the rule in the search, even if its labels have changed since. An
 issue that only shares words with the summary is not looked at. The account needs the *Browse projects* and *Edit
 issues* permissions, *Add comments* to comment, and *Link issues* to link duplicates.
