@@ -53,9 +53,10 @@
 //! it lives on the [`LookupPlan`] that also put the term in the query, so there
 //! is no way to run the query with the filter switched off.
 
-use super::resolve_event_value;
+use super::{resolve_event_value, RuleMatch};
 use crate::config::{RuleConfig, DEDUPE_IDENTITY_FIELDS};
 use crate::github::{EventIdentity, GitHubIssueEvent};
+use crate::jira::render_summary;
 use crate::output::preview;
 use anyhow::{Context as _, Result};
 use sha1::Sha1;
@@ -88,9 +89,9 @@ pub const MAX_LABEL_CHARS: usize = 255;
 ///
 /// `labels` and `summary` are what [`rank_candidates`] classifies a row by, so
 /// dropping either would silently reclassify every row as "no match" -- which
-/// fails closed, but fails. `status` is here for the reconciliation policy that
-/// reads it; asking for it costs nothing and saves a second round trip.
-pub const LOOKUP_FIELDS: &[&str] = &["summary", "labels", "status"];
+/// fails closed, but fails. The issue's status is not asked for here: the search
+/// index can lag, so [`crate::reconcile`] reads it from the issue itself.
+pub const LOOKUP_FIELDS: &[&str] = &["summary", "labels"];
 
 /// Page size for the lookup query.
 ///
@@ -539,7 +540,7 @@ pub enum LadderTier {
 
 impl LadderTier {
     /// Sort position: lower is higher precedence.
-    const fn order(&self) -> (u8, usize) {
+    pub(crate) const fn order(&self) -> (u8, usize) {
         match self {
             Self::Canonical => (0, 0),
             Self::Legacy { rung, .. } => (1, *rung),
@@ -589,6 +590,24 @@ impl LookupOptions {
         })
     }
 
+    /// Everything the rule declares for one delivery: [`from_rule`](Self::from_rule),
+    /// and the summary fallback when `migration.summary_fallback` arms it.
+    ///
+    /// The fallback looks for the summary a create would write, which is the
+    /// rendered `jira.summary` cut to Jira's limit.
+    pub fn for_delivery(
+        rule: &RuleConfig,
+        event: &GitHubIssueEvent,
+        rule_match: &RuleMatch,
+    ) -> Result<Self> {
+        let options = Self::from_rule(rule)?;
+        if rule.migration.summary_fallback {
+            Ok(options.with_summary_fallback(render_summary(rule, event, rule_match)?))
+        } else {
+            Ok(options)
+        }
+    }
+
     /// Registers legacy rungs, in precedence order.
     #[must_use]
     pub fn with_legacy_labels<I>(mut self, specs: I) -> Self
@@ -614,9 +633,101 @@ pub struct LookupPlan {
     canonical: String,
     labels: Vec<LadderLabel>,
     summary_filter: Option<String>,
+    /// Stem and hex length of every digest scheme the rule knows.
+    digest_shapes: Vec<(String, usize)>,
+}
+
+/// The suffix a duplicate's label gets when it stops being an identity.
+const DUPLICATE_SUFFIX: &str = "-duplicate";
+
+/// The label a demoted duplicate of `identity_label` carries in its place.
+///
+/// Without it the issue would look like one no scheme ever labelled, and the
+/// summary fallback would hand it to the next GitHub issue with the same title.
+///
+/// An identity label may fill Jira's limit by itself. The suffix then takes the
+/// place of its first characters, which belong to the prefix: the end is what
+/// says which issue the label was for.
+pub(crate) fn duplicate_label(identity_label: &str) -> String {
+    let kept = without_overflow(identity_label, 0);
+    format!("{kept}{DUPLICATE_SUFFIX}")
+}
+
+/// What is left of `label` when it, `reserved` more characters and the duplicate
+/// suffix have to fit in Jira's limit. Characters are dropped from the front.
+fn without_overflow(label: &str, reserved: usize) -> &str {
+    let room = MAX_LABEL_CHARS - DUPLICATE_SUFFIX.len();
+    let overflow = (label.chars().count() + reserved).saturating_sub(room);
+    label
+        .char_indices()
+        .nth(overflow)
+        .map_or("", |(start, _)| &label[start..])
+}
+
+/// Whether `label` ends the way [`canonical_label`] does, whatever its prefix.
+///
+/// Any prefix, because rules in other repositories can route to the same project
+/// under prefixes this rule cannot know.
+fn names_a_github_issue(label: &str) -> bool {
+    let label = label.strip_suffix(DUPLICATE_SUFFIX).unwrap_or(label);
+    let mut parts = label.rsplitn(4, '-');
+    let is_number = |part: Option<&str>| {
+        part.is_some_and(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    is_number(parts.next()) && is_number(parts.next()) && parts.next() == Some(CANONICAL_SOURCE_TAG)
+}
+
+/// Whether `label` is `stem` and then exactly `hex_chars` of lowercase hex, or
+/// what [`duplicate_label`] makes of such a label.
+fn is_digest_label(label: &str, stem: &str, hex_chars: usize) -> bool {
+    let (label, stem) = label
+        .strip_suffix(DUPLICATE_SUFFIX)
+        .map_or((label, stem), |kept| {
+            (kept, without_overflow(stem, hex_chars))
+        });
+    label.strip_prefix(stem).is_some_and(|rest| {
+        rest.len() == hex_chars
+            && rest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 impl LookupPlan {
+    /// The rung that claims an issue with these labels and this summary, if any
+    /// does.
+    ///
+    /// The labels are tried in precedence order, so the first hit is the best
+    /// one. The canonical label settles it. Every other rung can match an issue
+    /// that belongs to a different GitHub issue with the same title, so it claims
+    /// nothing that carries another issue's canonical label. The summary fallback
+    /// is for issues no scheme ever labelled, so a digest label this rule can
+    /// recognise rules an issue out as well, and the summary has to be byte-equal.
+    pub fn tier_of(&self, labels: &[String], summary: Option<&str>) -> Option<LadderTier> {
+        let labelled = self
+            .labels
+            .iter()
+            .find(|entry| labels.contains(&entry.label))
+            .map(|entry| &entry.tier);
+        if labelled == Some(&LadderTier::Canonical) {
+            return labelled.cloned();
+        }
+        if labels.iter().any(|label| names_a_github_issue(label)) {
+            return None;
+        }
+        if let Some(tier) = labelled {
+            return Some(tier.clone());
+        }
+
+        let expected = self.summary_filter.as_deref()?;
+        let has_digest = labels.iter().any(|label| {
+            self.digest_shapes
+                .iter()
+                .any(|(stem, hex_chars)| is_digest_label(label, stem, *hex_chars))
+        });
+        (summary == Some(expected) && !has_digest).then_some(LadderTier::SummaryFallback)
+    }
+
     /// The single query to send.
     pub fn jql(&self) -> &str {
         &self.jql
@@ -701,6 +812,7 @@ fn build_lookup_plan_inner(
     let v0 = LegacyLabelSpec::v0(label_prefix, &rule.jira.dedupe.fields);
     let mut rung = 0;
     let mut spec_ids = HashSet::new();
+    let mut digest_shapes = Vec::new();
     for spec in std::iter::once(&v0).chain(options.legacy_labels.iter()) {
         anyhow::ensure!(
             spec_ids.insert(spec.id.as_str()),
@@ -708,6 +820,10 @@ fn build_lookup_plan_inner(
             preview(&spec.id),
         );
         let label = spec.label(event)?;
+        digest_shapes.push((
+            format!("{}{}", spec.label_prefix, spec.separator),
+            spec.hex_chars,
+        ));
         if labels.iter().any(|entry| entry.label == label) {
             continue;
         }
@@ -740,6 +856,7 @@ fn build_lookup_plan_inner(
         canonical,
         labels,
         summary_filter,
+        digest_shapes,
     })
 }
 
@@ -809,9 +926,10 @@ impl Candidate {
 /// fallback's post-filter lives. `summary ~ "..."` is a Lucene text match, so
 /// the query happily returns issues whose summary merely shares words with the
 /// one asked for; a row that carries no ladder label survives only if its
-/// summary is byte-equal to [`LookupPlan::summary_filter`]. When the fallback
-/// was never armed there is no filter to pass, and such a row is dropped
-/// outright.
+/// summary is byte-equal to [`LookupPlan::summary_filter`] and it carries no
+/// other issue's identity label, as [`LookupPlan::tier_of`] decides. When the
+/// fallback was never armed there is no filter to pass, and such a row is
+/// dropped outright.
 pub fn rank_candidates(plan: &LookupPlan, issues: &[SearchIssue]) -> Vec<Candidate> {
     let mut candidates: Vec<Candidate> = issues
         .iter()
@@ -822,25 +940,7 @@ pub fn rank_candidates(plan: &LookupPlan, issues: &[SearchIssue]) -> Vec<Candida
 }
 
 fn classify_candidate(plan: &LookupPlan, issue: &SearchIssue) -> Option<Candidate> {
-    // `plan.labels` is already in precedence order, so the first hit is the
-    // best one and the scan does not need to look at the rest.
-    let labelled = plan
-        .labels
-        .iter()
-        .find(|entry| issue.fields.has_label(&entry.label));
-
-    let tier = if let Some(entry) = labelled {
-        entry.tier.clone()
-    } else {
-        // The mandatory post-filter. Reached only when the fallback was armed,
-        // and passed only on a byte-equal summary.
-        let expected = plan.summary_filter.as_deref()?;
-        let actual = issue.fields.summary.as_deref()?;
-        if actual != expected {
-            return None;
-        }
-        LadderTier::SummaryFallback
-    };
+    let tier = plan.tier_of(&issue.fields.labels, issue.fields.summary.as_deref())?;
 
     Some(Candidate {
         issue_key: issue.key.clone(),
@@ -852,10 +952,10 @@ fn classify_candidate(plan: &LookupPlan, issue: &SearchIssue) -> Option<Candidat
 #[cfg(test)]
 mod tests {
     use super::{
-        build_lookup_plan, canonical_label, rank_candidates, rule_identity_label,
-        rule_label_prefix, try_canonical_label, v0_label, Candidate, LabelDigest, LabelError,
-        LadderTier, LegacyLabelSpec, LookupOptions, PreimagePrefix, DEDUPE_IDENTITY_FIELDS,
-        DEFAULT_LABEL_PREFIX, LOOKUP_FIELDS, MAX_LABEL_CHARS,
+        build_lookup_plan, canonical_label, duplicate_label, rank_candidates, rule_identity_label,
+        rule_label_prefix, try_canonical_label, v0_label, validate_label, Candidate, LabelDigest,
+        LabelError, LadderTier, LegacyLabelSpec, LookupOptions, PreimagePrefix,
+        DEDUPE_IDENTITY_FIELDS, DEFAULT_LABEL_PREFIX, LOOKUP_FIELDS, MAX_LABEL_CHARS,
     };
     use crate::config::{
         load_config_from_str, RuleConfig, DEDUPE_IDENTITY_REPO_ISSUE, DEFAULT_DEDUPE_IDENTITY,
@@ -1413,6 +1513,42 @@ mod tests {
                 spec_id: "v0-sha256-12".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn a_duplicate_label_fits_the_limit_and_keeps_the_issue_out_of_the_summary_fallback() {
+        const SUMMARY: &str = "[Dependabot][High] Bump openssl";
+        let event = parse_event("issues-opened-dependabot-high");
+
+        for identity in [DEDUPE_IDENTITY_REPO_ISSUE, DEDUPE_IDENTITY_FIELDS] {
+            let mut rule = shipped_rule();
+            rule.jira.dedupe.identity = identity.to_string();
+            rule.jira.dedupe.label_prefix = Some("y".to_string());
+            let bare = rule_identity_label(&rule, &event).unwrap().len();
+
+            for length in [60, 245, 246, 254, 255] {
+                // `y` first, so that a cut at the wrong end is seen.
+                let prefix = format!("y{}", "x".repeat(length - bare));
+                rule.jira.dedupe.label_prefix = Some(prefix);
+                let label = rule_identity_label(&rule, &event).unwrap();
+                let context = format!("{identity} {length}");
+                assert_eq!(label.len(), length, "{context}");
+
+                let duplicate = duplicate_label(&label);
+                validate_label(&duplicate).unwrap();
+                assert_eq!(duplicate.len(), MAX_LABEL_CHARS.min(length + 10));
+                assert_eq!(duplicate.starts_with('y'), length <= 245, "{context}");
+
+                let options = LookupOptions::default().with_summary_fallback(SUMMARY);
+                let plan = build_lookup_plan(&rule, &event, &options).unwrap();
+                assert_eq!(plan.tier_of(&[duplicate], Some(SUMMARY)), None, "{context}");
+                assert_eq!(
+                    plan.tier_of(&[], Some(SUMMARY)),
+                    Some(LadderTier::SummaryFallback),
+                    "{context}"
+                );
+            }
+        }
     }
 
     #[test]

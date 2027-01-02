@@ -1,5 +1,5 @@
 name: ThreatFlux Jira Automation
-description: Create or dedupe Jira issues from GitHub events using repo-local YAML config and GitHub vars/secrets.
+description: Create, update or dedupe Jira issues from GitHub events using repo-local YAML config and GitHub vars/secrets.
 
 inputs:
   config-path:
@@ -30,6 +30,8 @@ outputs:
     description: Jira issue key for the created or deduped issue, if any.
   deduped:
     description: Whether the action skipped creation because a matching Jira issue already existed.
+  updated:
+    description: Whether the action changed a Jira issue that already existed.
   severity:
     description: Extracted alert severity, if any.
 

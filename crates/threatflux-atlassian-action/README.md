@@ -13,6 +13,7 @@ and is intended to:
 - evaluate narrow Jira automation rules
 - dedupe against existing Jira issues
 - create Jira issues through the shared Atlassian SDK
+- update or comment on the issue that already exists, if the rule says so
 
 > [!NOTE]
 > Deduplication runs on enhanced search. It builds a `threatflux_atlassian_sdk::search::SearchRequest` and walks

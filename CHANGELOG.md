@@ -9,6 +9,21 @@ the notes of its GitHub Release.
 
 ## [Unreleased]
 
+### Added
+
+- GitHub Action: a rule can change the Jira issue that already exists for a delivery. `on_existing` set to `update`,
+  `comment` or `update_and_comment` rewrites its summary, description and priority, comments on it, or does both.
+  `update.when_resolved: reconcile` includes issues that are already done. Until now the Action refused these settings.
+- GitHub Action: `migration.adopt` moves an issue from an older dedupe label to the current one, and
+  `migration.summary_fallback` finds issues that never had a label. Both were refused as well.
+- GitHub Action: a rule that may write to existing issues settles duplicates it finds. The lowest Jira ID keeps the
+  dedupe label, and the others are labelled and linked as its duplicates. If that one is resolved and a copy is still
+  open, both keep the label.
+- GitHub Action: an `updated` output, `true` when the step changed a Jira issue that already existed.
+- SDK: `with_property` on `V3CreateIssueRequest` and `V3UpdateIssueRequest` sets issue properties in the same request as
+  the fields.
+- SDK: `V3CommentPage::comments_returned` tells a page without comments from an answer that left the list out.
+
 ## [0.8.1] - 2026-12-31
 
 ### Security

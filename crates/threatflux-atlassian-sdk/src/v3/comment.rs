@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::model::V3User;
@@ -108,7 +108,7 @@ pub struct V3Comment {
 /// assert!(!page.total_disagrees());
 /// # Ok::<(), serde_json::Error>(())
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct V3CommentPage {
@@ -125,6 +125,43 @@ pub struct V3CommentPage {
     /// How many comments the issue has in total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+    /// See [`comments_returned`](Self::comments_returned).
+    #[serde(skip)]
+    comments_returned: bool,
+}
+
+impl<'de> Deserialize<'de> for V3CommentPage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            #[serde(default, deserialize_with = "returned")]
+            comments: Option<Vec<V3Comment>>,
+            #[serde(default)]
+            start_at: Option<u64>,
+            #[serde(default)]
+            max_results: Option<u64>,
+            #[serde(default)]
+            total: Option<u64>,
+        }
+
+        /// Only an absent member is `None`. A `null` is refused, as it is for any
+        /// other list.
+        fn returned<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<Option<Vec<V3Comment>>, D::Error> {
+            Vec::deserialize(deserializer).map(Some)
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            comments_returned: wire.comments.is_some(),
+            comments: wire.comments.unwrap_or_default(),
+            start_at: wire.start_at,
+            max_results: wire.max_results,
+            total: wire.total,
+        })
+    }
 }
 
 impl Page for V3CommentPage {
@@ -137,6 +174,27 @@ impl Page for V3CommentPage {
 }
 
 impl V3CommentPage {
+    /// Whether the answer held a comment list at all.
+    ///
+    /// [`comments`](Self::comments) is empty both for a page without comments and
+    /// for an answer that left the list out. Ask this before taking an empty page
+    /// as proof that a comment does not exist.
+    ///
+    /// ```
+    /// use threatflux_atlassian_sdk::v3::V3CommentPage;
+    ///
+    /// let empty: V3CommentPage = serde_json::from_str(r#"{"comments":[],"total":0}"#)?;
+    /// assert!(empty.comments_returned());
+    ///
+    /// let short: V3CommentPage = serde_json::from_str(r#"{"startAt":1,"total":2}"#)?;
+    /// assert!(short.comments.is_empty() && !short.comments_returned());
+    /// # Ok::<(), serde_json::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn comments_returned(&self) -> bool {
+        self.comments_returned
+    }
+
     /// The offset of the next page, or `None` when iteration is over.
     ///
     /// Three termination rules, in force in this order:
@@ -463,6 +521,7 @@ mod tests {
             start_at,
             max_results: None,
             total,
+            comments_returned: true,
         }
     }
 
@@ -601,6 +660,13 @@ mod tests {
         let page: V3CommentPage = serde_json::from_value(json!({})).expect("parses");
         assert_eq!(page, V3CommentPage::default());
         assert!(!page.has_more());
+
+        // Without the list it is no proof that there are no comments. A `null` is
+        // no list either, and refused as before.
+        assert!(!page.comments_returned());
+        let empty: V3CommentPage = serde_json::from_value(json!({"comments": []})).expect("parses");
+        assert!(empty.comments_returned());
+        assert!(serde_json::from_value::<V3CommentPage>(json!({"comments": null})).is_err());
     }
 
     #[test]

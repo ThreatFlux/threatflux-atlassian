@@ -42,13 +42,14 @@ use crate::config::RuleConfig;
 use crate::github::GitHubIssueEvent;
 use crate::rules::{render_template, RuleMatch};
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use threatflux_atlassian_sdk::adf::{
     text_to_adf_bounded, AdfBlock, AdfDocument, AdfInline, AdfLimits, RichText, TRUNCATION_MARKER,
 };
 use threatflux_atlassian_sdk::jql::JqlBuilder;
 use threatflux_atlassian_sdk::search::SearchRequest;
 use threatflux_atlassian_sdk::v3::{
-    V3CreateIssueFields, V3CreateIssueRequest, V3NamedRef, V3ProjectRef, V3User,
+    IssuePropertyKey, V3CreateIssueFields, V3CreateIssueRequest, V3NamedRef, V3ProjectRef, V3User,
 };
 use threatflux_atlassian_sdk::{AtlassianClient, AtlassianError};
 
@@ -245,19 +246,7 @@ pub fn build_create_issue_request_with_limits(
             )
         })?;
 
-    let rendered_summary = render_template(&rule.jira.summary, event, rule_match)?;
-    if rendered_summary.trim().is_empty() {
-        anyhow::bail!("Rendered Jira summary cannot be empty");
-    }
-    let summary = truncate_chars(&rendered_summary, limits.max_summary_chars);
-    if summary.is_empty() {
-        // Only reachable through a caller-chosen limit of zero. Nothing of the
-        // summary is named: it is a rendered template over an issue body.
-        anyhow::bail!(
-            "A Jira summary limit of {} characters cannot carry a summary",
-            limits.max_summary_chars
-        );
-    }
+    let summary = render_summary_with_limit(rule, event, rule_match, limits.max_summary_chars)?;
 
     // A description that says nothing becomes no description at all rather than
     // an ADF document holding nothing: Jira would store the empty document, and
@@ -303,7 +292,96 @@ pub fn build_create_issue_request_with_limits(
         .filter(|value| !value.is_empty())
         .map(V3User::by_account_id);
 
-    Ok(V3CreateIssueRequest::new(fields))
+    let mut request = V3CreateIssueRequest::new(fields);
+    // Only for a rule that updates issues, because nothing else reads it.
+    if let Some(source) = rule
+        .updates_existing()
+        .then(|| SourceEvent::of(event))
+        .flatten()
+    {
+        request = request.with_property(source_property()?, serde_json::to_value(source)?);
+    }
+    Ok(request)
+}
+
+/// The issue property that holds the event the fields were last written from.
+pub(crate) const SOURCE_PROPERTY: &str = "threatflux.source-event";
+
+pub(crate) fn source_property() -> Result<IssuePropertyKey> {
+    Ok(IssuePropertyKey::new(SOURCE_PROPERTY)?)
+}
+
+/// What that property holds: the GitHub issue and when the event changed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SourceEvent {
+    issue_id: u64,
+    updated_at: String,
+}
+
+impl SourceEvent {
+    /// `None` for an event without a time, because there is nothing to compare
+    /// later ones with.
+    pub(crate) fn of(event: &GitHubIssueEvent) -> Option<Self> {
+        event.issue.updated_at.as_ref().map(|updated_at| Self {
+            issue_id: event.issue.id,
+            updated_at: updated_at.clone(),
+        })
+    }
+
+    /// Whether this is a later event of the same GitHub issue than `other`.
+    pub(crate) fn supersedes(&self, other: &Self) -> bool {
+        self.issue_id == other.issue_id && is_later(&self.updated_at, &other.updated_at)
+    }
+
+    /// Whether an issue that shows this event has caught up with `other`: it is
+    /// the same GitHub issue, and `other` is no later. Events of two GitHub
+    /// issues say nothing about each other, so neither covers the other.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.issue_id == other.issue_id && !other.supersedes(self)
+    }
+}
+
+/// Whether `left` is a later instant than `right`.
+///
+/// GitHub writes every one of these as `YYYY-MM-DDThh:mm:ssZ`, which sorts as
+/// text. Anything else is not compared, so it never suppresses an update.
+fn is_later(left: &str, right: &str) -> bool {
+    let comparable = |value: &str| value.len() == 20 && value.is_ascii() && value.ends_with('Z');
+    comparable(left) && comparable(right) && left > right
+}
+
+/// The summary a create or an update writes: `jira.summary` rendered and cut to
+/// [`DEFAULT_MAX_SUMMARY_CHARS`].
+///
+/// # Errors
+///
+/// Fails when the rendered summary is empty.
+pub(crate) fn render_summary(
+    rule: &RuleConfig,
+    event: &GitHubIssueEvent,
+    rule_match: &RuleMatch,
+) -> Result<String> {
+    render_summary_with_limit(rule, event, rule_match, DEFAULT_MAX_SUMMARY_CHARS)
+}
+
+fn render_summary_with_limit(
+    rule: &RuleConfig,
+    event: &GitHubIssueEvent,
+    rule_match: &RuleMatch,
+    max_chars: usize,
+) -> Result<String> {
+    let rendered = render_template(&rule.jira.summary, event, rule_match)?;
+    if rendered.trim().is_empty() {
+        anyhow::bail!("Rendered Jira summary cannot be empty");
+    }
+    let summary = truncate_chars(&rendered, max_chars);
+    if summary.is_empty() {
+        // Only reachable through a caller-chosen limit of zero. Nothing of the
+        // summary is named: it is a rendered template over an issue body.
+        anyhow::bail!("A Jira summary limit of {max_chars} characters cannot carry a summary");
+    }
+    Ok(summary)
 }
 
 /// Whether `document` would render as a Jira description that says nothing.
@@ -523,6 +601,24 @@ mod tests {
     /// The escape the SDK emits for a control character other than LF, CR and TAB.
     fn unicode_escape(ch: char) -> String {
         format!("\\u{:04x}", u32::from(ch))
+    }
+
+    #[test]
+    fn only_a_later_event_of_the_same_issue_supersedes() {
+        let source = |issue_id, updated_at: &str| super::SourceEvent {
+            issue_id,
+            updated_at: updated_at.to_string(),
+        };
+        let stored = source(1, "2026-12-31T23:59:59Z");
+        assert!(source(1, "2027-01-01T00:00:00Z").supersedes(&stored));
+        assert!(!stored.supersedes(&stored));
+        assert!(!source(2, "2027-01-01T00:00:00Z").supersedes(&stored));
+        assert!(stored.covers(&stored));
+        assert!(source(1, "2027-01-01T00:00:00Z").covers(&stored));
+        assert!(!stored.covers(&source(1, "2027-01-01T00:00:00Z")));
+        assert!(!source(2, "2027-01-01T00:00:00Z").covers(&stored));
+        // Not the form GitHub sends, so not comparable as text.
+        assert!(!source(1, "2027-01-01T00:00:00+01:00").supersedes(&stored));
     }
 
     #[test]

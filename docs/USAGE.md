@@ -341,15 +341,108 @@ as `JIRA_API_TOKEN` or `GITHUB_TOKEN` stay refused even when they are opted in.
 
 ### Reconciliation, migration, and dedupe identity
 
-Per-rule keys decide what happens when a delivery reconciles to a Jira issue that already exists, and how
+Per-rule keys decide what happens when a delivery belongs to a Jira issue that already exists, and how
 issues labelled by an earlier scheme are still found. They are per rule rather than action inputs because
-one GitHub event can match several rules routing to different projects, and those rules do not have to
-agree on a policy.
+the rules in one config can route to different projects, and those do not have to agree on a policy.
 
-The Action uses the configured dedupe identity and any declared legacy label formats when looking for an
-existing issue. It rejects settings that require update or adoption behavior still under development.
+By default a rule only creates. A delivery whose issue exists is reported as `deduped` and changes nothing.
 
-#### What ships today
+#### Updating the issue that exists
+
+`on_existing` says what the rule does with that issue:
+
+| Value | Effect |
+|---|---|
+| `noop` | Nothing. This is the default. |
+| `update` | Sets the summary, the description and the priority to what the rule renders from the event, and adds the labels in `jira.labels` that are missing. |
+| `comment` | Adds a comment that says what happened on GitHub, with the title, the severity and a link. |
+| `update_and_comment` | Both. |
+
+`update` leaves the assignee, the status, the issue type and any other label as people set them. It does overwrite
+edits made in Jira to the summary, the description and the priority, and a description that renders to nothing
+clears the field.
+
+A rule matches one action of the `issues` event, so give the later events a rule of their own. This config creates the
+issue when it is opened and keeps it current when it is edited:
+
+```yaml
+version: 1
+rules:
+  - id: alert-opened
+    when:
+      event: issues
+      action: opened
+    extract: &extract
+      severity:
+        from: issue.body
+        regex: '(?mi)^severity:\s*(high|critical)\b'
+    jira: &jira
+      project_key: KAN
+      issue_type: Bug
+      priority_by_severity:
+        high: High
+        critical: Highest
+      summary: "[{{ severity_title }}] {{ issue.title }}"
+      description: "{{ issue.body }}"
+      dedupe:
+        strategy: sha256
+        fields:
+          - repository.full_name
+          - issue.title
+  - id: alert-edited
+    when:
+      event: issues
+      action: edited
+    extract: *extract
+    jira: *jira
+    on_existing: update
+```
+
+List both types in the workflow, and let one delivery for an issue finish before the next starts:
+
+```yaml
+on:
+  issues:
+    types: [opened, edited]
+
+concurrency:
+  group: jira-${{ github.event.issue.number }}
+  cancel-in-progress: false
+```
+
+GitHub keeps only the newest waiting run of a group. When several edits arrive at once, the ones in between can be
+dropped; the newest carries the issue as it stands, so `update` ends up right and `comment` can miss one.
+
+`update.when_resolved` decides about an issue whose status is in Jira's *Done* category. It still carries its label,
+so it still matches. `skip`, the default, writes nothing to it and reports the delivery as `deduped`. `reconcile`
+applies the rule to it anyway. Neither reopens it, and neither creates a second issue. If another issue with the same
+label is still open, the delivery goes to that one instead. Setting `reconcile` on a rule that writes nothing to
+existing issues fails the config load.
+
+Before it writes, the Action reads every issue the search found, because Jira's search can lag behind, and picks the
+best match from what they hold now. If the one the search put first no longer matches, or only by something weaker
+than before, such as its summary instead of a label, nothing is changed and the step fails.
+
+A failed step can be run again. GitHub then sends the original event, which can be older than what Jira shows, so a
+rule that updates stores the time of the event in the issue property `threatflux.source-event`, in the same request as
+the fields, when it creates an issue and when it updates one. An event of the same GitHub issue with an earlier time
+then rewrites no fields. An event of another GitHub issue that shares the Jira issue, which `identity: fields` allows,
+still does. GitHub gives whole seconds, so of two edits within one second, running the first again can restore its
+older fields. Each comment ends with a `tflux-delivery-` marker, and a run that finds its marker adds no second
+comment. Both checks cover every issue that matched the rule in the search, even if its labels have changed since. An
+issue that only shares words with the summary is not looked at. The account needs the *Browse projects* and *Edit
+issues* permissions, *Add comments* to comment, and *Link issues* to link duplicates.
+
+Two deliveries can still each create an issue: at the same moment without a `concurrency` group, or within the few
+seconds before Jira's search shows a new issue. When a rule that may write to existing issues later sees more than one
+issue with its label, the one with the lowest Jira ID keeps it. On the others the label gets the ending `-duplicate`,
+and they get a *Duplicate* link to the first. A label that would get longer than Jira's 255 characters loses its first
+ones. Resolved issues are included only under `reconcile`. If the issue with the lowest ID is resolved and a copy is
+still open, both keep the label, under `reconcile` too. A copy also keeps it while it shows an event that the first
+issue has not caught up with. None is closed or deleted. If Jira refuses that, for example on a site without a
+*Duplicate* link type, the step logs a warning and still succeeds.
+
+#### Dedupe identity
 
 ```yaml
 # An excerpt of one rule; `when`, `extract` and the rest of `jira` are as in the example above.
@@ -380,44 +473,20 @@ on its own, in the same query as the canonical label, which is how issues an ear
 being found instead of being duplicated on the first delivery after an upgrade. Under `identity: fields`
 that rung and the canonical label are the same string, so the query carries it once.
 
-#### Accepted by the schema, rejected until a later milestone
+#### Moving issues off an older label
 
-Setting any of these fails the config load today. The error names the key and the milestone. M4 is the reconciliation
-engine, which is not written yet; [Architecture](ARCHITECTURE.md#action-identity-and-reconciliation) has the rules it will
-follow.
+`migration.adopt: true` moves an issue that was found through an older label onto the current one: it adds the
+canonical label and removes the older ones in one edit. Without it every future delivery keeps finding the issue the old
+way. Adoption changes nothing else, and works with any `on_existing`. Turn it on before `update` if several GitHub issues
+with the same title share one Jira issue, which the older labels allowed: the first delivery takes that Jira issue over,
+and each other GitHub issue gets its own. Without adoption they would overwrite each other. Releases up to `0.4.x` and
+other tools that search for the older label stop finding an adopted issue.
 
-<!-- BEGIN ACTION_CONFIG_GATED_KEYS -->
-| Key | Rejected until |
-|---|---|
-| `on_existing` | M4 |
-| `update.when_resolved` | M4 |
-| `migration.adopt` | M4 |
-| `migration.summary_fallback` | M4 |
-<!-- END ACTION_CONFIG_GATED_KEYS -->
-
-`on_existing` will be what the rule does with an issue it finds instead of creating one. `noop` — the
-default, and the only value that loads today — writes nothing and reports the delivery as deduped, which is
-what every release so far does. `update` will rewrite the issue's fields from the rule's templates,
-`comment` will add a comment, and `update_and_comment` will do both.
-
-`update.when_resolved` bounds that policy, and is rejected on the same terms: the only thing it modifies is
-`on_existing`, so a config that set it would be choosing between two behaviours neither of which runs today.
-It will cover the case that makes an untended rule go quiet: a Jira issue closed months ago
-still carries its dedupe label, so it still matches, so every later delivery for the same identity is
-silently deduped onto something nobody is reading. `skip` is today's behaviour and stays the default.
-`reconcile` will apply `on_existing` to the resolved issue anyway, so the delivery is recorded rather than
-dropped. There is deliberately no value that creates a second issue: both issues would carry the same
-identity label, and the duplicate election would then have to undo it.
-
-`migration.adopt` will write the canonical label onto an issue that was found through a legacy label.
-Without it the legacy rungs never retire — every future delivery keeps finding the issue the old way — so
-leaving it off makes the migration permanent rather than gradual. Adoption changes the issue's identity
-label and nothing a reader sees, which is why it is governed here rather than by `on_existing`.
-
-`migration.summary_fallback` will also look for an issue by its exact summary, for issues created before
-any dedupe label existed. It will stay off by default because `summary ~ "..."` is a Lucene text match that
-will happily return a different issue sharing words with this one; when it is on, a summary-only match is
-kept only if the summary is byte-for-byte the one this rule renders.
+`migration.summary_fallback: true` also looks for an issue by its summary, for issues created before any dedupe label
+existed. `summary ~ "..."` is a text match that returns issues sharing words with this one, so a match counts only if the
+summary is byte-for-byte the one this rule renders and the issue carries no dedupe label of another GitHub issue. That
+covers the current label under any prefix, and the older formats this rule knows. Use it with `adopt`, because a changed
+title ends the match.
 
 `migration.legacy_labels` declares label formats to recognise, in precedence order, in addition to the
 two the lookup registers on its own — the canonical label and the SHA-256/12 label this Action wrote
@@ -467,8 +536,7 @@ rules:
 #### The values each key admits
 
 Every key that takes a fixed set of values takes exactly these. A value outside the set fails the config
-load naming the set; a value inside the set that belongs to a key in the table above fails the config load
-naming the milestone.
+load naming the set.
 
 <!-- BEGIN ACTION_CONFIG_VALUES -->
 | Key | Accepted values | Default |
@@ -480,9 +548,7 @@ naming the milestone.
 | `migration.legacy_labels[].preimage_prefix` | `excluded`, `first`, `last` | `excluded` |
 <!-- END ACTION_CONFIG_VALUES -->
 
-Both tables are compared against `crates/threatflux-atlassian-action/src/config.rs` by
-`scripts/check_docs.py`, in both directions, so a key cannot be documented as working while the loader
-rejects it, or documented as rejected while the loader accepts it.
+`scripts/check_docs.py` compares this table with `crates/threatflux-atlassian-action/src/config.rs`.
 
 ### Action inputs and outputs
 
@@ -500,6 +566,7 @@ Outputs:
 - `created`
 - `jira-issue-key`
 - `deduped`
+- `updated`: `true` when the step changed a Jira issue that already existed
 - `severity`
 
 The `event-name` and `event-path` overrides exist mainly for fixture-based tests and local debugging. Normal GitHub
