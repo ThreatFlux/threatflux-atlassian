@@ -43,8 +43,9 @@
 //! An open copy is preferred over a resolved one as the target of a delivery,
 //! because somebody closed the other. A copy with a higher id than one that is
 //! left alone never takes the label away from it, so two runs that disagree about
-//! the status cannot strip both. A copy whose fields come from a newer event than
-//! the first issue's also keeps its label, until an update has reached the first.
+//! the status cannot strip both. A copy also keeps its label while it shows an
+//! event that the first issue has not caught up with, because that event is what
+//! stops older ones.
 
 use crate::config::RuleConfig;
 use crate::github::GitHubIssueEvent;
@@ -202,14 +203,12 @@ pub(crate) async fn apply(
     }
     if copies.iter().all(|(copy, _)| target.id() < copy.id()) {
         for (copy, stored) in &copies {
-            let is_ahead = stored.as_ref().is_some_and(|stored| {
-                source
-                    .as_ref()
-                    .is_none_or(|source| stored.supersedes(source))
-            });
-            if is_ahead {
+            let caught_up = stored
+                .as_ref()
+                .is_none_or(|stored| source.as_ref().is_some_and(|source| source.covers(stored)));
+            if !caught_up {
                 tracing::info!(
-                    "A second Jira issue with the same identity label holds a newer state, so it keeps the label until an update reaches the first"
+                    "A second Jira issue with the same identity label shows an event that the first does not, so it keeps the label until an update reaches the first"
                 );
                 continue;
             }
@@ -1318,6 +1317,45 @@ mod tests {
             assert_eq!(outcome.updated, !expected.is_empty(), "{name}");
             assert_eq!(sent(&writes(&mock).await), expected, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_copy_keeps_stopping_older_events_when_the_first_shows_another_github_issue() {
+        // `identity: fields` lets two GitHub issues share a label. KAN-7 was last
+        // written from one of them, KAN-8 from a later event of ours.
+        let mut rule = rule("    on_existing: update\n");
+        rule.jira.dedupe.identity = "fields".to_string();
+        let shared = legacy(&rule);
+        let mock = jira_with(&[issue(7, &[&shared], "new"), issue(8, &[&shared], "new")]).await;
+        for (key, issue_id, updated_at) in [
+            ("KAN-7", 5, "2026-05-04T12:41:06Z"),
+            ("KAN-8", 2_147_000_001_u64, "2026-05-04T12:41:08Z"),
+        ] {
+            let value = json!({"issueId": issue_id, "updatedAt": updated_at});
+            mock.stub(
+                "GET",
+                &property_of(key),
+                Step::json(200, &json!({"key": SOURCE_PROPERTY, "value": value})),
+            )
+            .await;
+        }
+
+        // The labels are as the first run left them, so the second sees the same.
+        for _ in 0..2 {
+            let outcome = run(&mock, &rule, &event()).await.unwrap();
+            assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-7"));
+            assert!(!outcome.updated);
+            assert!(writes(&mock).await.is_empty());
+        }
+
+        let mut newer = event();
+        newer.issue.updated_at = Some("2026-05-04T12:41:09Z".to_string());
+        assert!(run(&mock, &rule, &newer).await.unwrap().updated);
+        assert_eq!(
+            sent(&writes(&mock).await),
+            ["KAN-7", "KAN-8"].map(|key| ("PUT".to_string(), path_of(key))),
+            "the first issue catches up before the copy gives up its label"
+        );
     }
 
     #[tokio::test]

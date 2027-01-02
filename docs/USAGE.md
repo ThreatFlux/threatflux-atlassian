@@ -420,8 +420,8 @@ label is still open, the delivery goes to that one instead. Setting `reconcile` 
 existing issues fails the config load.
 
 Before it writes, the Action reads every issue the search found, because Jira's search can lag behind, and picks the
-best match from what they hold now. If the one the search put first no longer matches, or has lost the label it was
-found by, nothing is changed and the step fails.
+best match from what they hold now. If the one the search put first no longer matches, or only by something weaker
+than before, such as its summary instead of a label, nothing is changed and the step fails.
 
 A failed step can be run again. GitHub then sends the original event, which can be older than what Jira shows, so a
 rule that updates stores the time of the event in the issue property `threatflux.source-event`, in the same request as
@@ -436,9 +436,9 @@ seconds before Jira's search shows a new issue. When a rule that may write to ex
 issue with its label, the one with the lowest Jira ID keeps it. On the others the label gets the ending `-duplicate`,
 and they get a *Duplicate* link to the first. A label that would get longer than Jira's 255 characters loses its first
 ones. Resolved issues are included only under `reconcile`. If the issue with the lowest ID is resolved and a copy is
-still open, both keep the label, under `reconcile` too. A copy that shows a newer event than the first issue also
-keeps it, until an update has reached the first. None is closed or deleted. If Jira refuses that, for example on a
-site without a *Duplicate* link type, the step logs a warning and still succeeds.
+still open, both keep the label, under `reconcile` too. A copy also keeps it while it shows an event that the first
+issue has not caught up with. None is closed or deleted. If Jira refuses that, for example on a site without a
+*Duplicate* link type, the step logs a warning and still succeeds.
 
 #### Dedupe identity
 

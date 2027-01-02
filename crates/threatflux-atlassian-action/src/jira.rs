@@ -333,6 +333,13 @@ impl SourceEvent {
     pub(crate) fn supersedes(&self, other: &Self) -> bool {
         self.issue_id == other.issue_id && is_later(&self.updated_at, &other.updated_at)
     }
+
+    /// Whether an issue that shows this event has caught up with `other`: it is
+    /// the same GitHub issue, and `other` is no later. Events of two GitHub
+    /// issues say nothing about each other, so neither covers the other.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.issue_id == other.issue_id && !other.supersedes(self)
+    }
 }
 
 /// Whether `left` is a later instant than `right`.
@@ -606,6 +613,10 @@ mod tests {
         assert!(source(1, "2027-01-01T00:00:00Z").supersedes(&stored));
         assert!(!stored.supersedes(&stored));
         assert!(!source(2, "2027-01-01T00:00:00Z").supersedes(&stored));
+        assert!(stored.covers(&stored));
+        assert!(source(1, "2027-01-01T00:00:00Z").covers(&stored));
+        assert!(!stored.covers(&source(1, "2027-01-01T00:00:00Z")));
+        assert!(!source(2, "2027-01-01T00:00:00Z").covers(&stored));
         // Not the form GitHub sends, so not comparable as text.
         assert!(!source(1, "2027-01-01T00:00:00+01:00").supersedes(&stored));
     }

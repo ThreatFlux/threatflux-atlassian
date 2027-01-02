@@ -49,9 +49,9 @@ Jira's search index can lag behind a write:
   repeated delivery from commenting twice, but not two deliveries at the same moment.
 - An issue property holds the time of the event that the fields were last written from, so that re-running an old
   delivery does not undo a newer one. It is part of the create or the edit that writes the fields, so Jira cannot hold
-  one without the other. With several copies, the newest event on any of them counts, and a copy that is ahead of the
-  first issue is not demoted. The lookup stays on the label: Jira indexes properties for search only when an app
-  declares them.
+  one without the other. With several copies, the newest event on any of them counts, and a copy that holds one is
+  demoted only once the first issue shows the same event or a later one of the same GitHub issue. The lookup stays on
+  the label: Jira indexes properties for search only when an app declares them.
 - An older label can name several GitHub issues. It claims nothing that carries another issue's canonical label. Two
   GitHub issues that adopt one Jira issue at the same moment can still both put their label on it.
 
