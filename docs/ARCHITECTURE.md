@@ -37,7 +37,8 @@ Jira's search index can lag behind a write:
 - The search only names candidates: the rows whose labels or exact summary match the rule. Rows that merely share words
   with the summary are dropped unread. Before anything is written, each candidate is read, and the reads decide which
   one the delivery goes to and which ones are duplicates. If the one the search put first no longer matches, or matches
-  only on a lower rung than the search said, the run fails and changes nothing.
+  only on a lower rung than the search said, the run fails and changes nothing. The same goes for an answer without an
+  issue's labels, summary or status category: a missing field is not an empty one.
 - One row is no proof that there is no duplicate. No run removes a canonical label unless it sees at least two issues
   that carry it.
 - If the search after an uncertain create does not return the new issue, the run reports that and changes nothing.

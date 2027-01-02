@@ -73,7 +73,7 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use threatflux_atlassian_sdk::adf::text_to_adf;
 use threatflux_atlassian_sdk::v3::{
-    V3CommentOrder, V3GetCommentsOptions, V3GetIssueOptions, V3Issue, V3UpdateIssueRequest,
+    V3CommentOrder, V3GetCommentsOptions, V3GetIssueOptions, V3UpdateIssueRequest,
 };
 use threatflux_atlassian_sdk::AtlassianClient;
 
@@ -253,13 +253,11 @@ async fn read_targets<'a>(
     let mut targets = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let issue = read_issue(client, &candidate.issue_key).await?;
-        let resolved = is_resolved(&issue);
-        let labels = issue.fields.labels.unwrap_or_default();
         let target = Target {
             candidate,
-            tier: plan.tier_of(&labels, issue.fields.summary.as_deref()),
-            labels,
-            resolved,
+            tier: plan.tier_of(&issue.labels, Some(&issue.summary)),
+            labels: issue.labels,
+            resolved: issue.resolved,
         };
         if targets.is_empty() && !target.holds_its_rung() {
             anyhow::bail!(
@@ -275,9 +273,25 @@ async fn read_targets<'a>(
     Ok(targets)
 }
 
-async fn read_issue(client: &AtlassianClient, key: &str) -> Result<V3Issue> {
+/// What one read has to say about an issue before anything is decided on it.
+struct IssueState {
+    summary: String,
+    labels: Vec<String>,
+    /// Whether the status is in Jira's `done` category.
+    ///
+    /// The category and not the status name or the resolution: names are chosen
+    /// per project, and not every project sets a resolution when an issue is
+    /// closed.
+    resolved: bool,
+}
+
+/// Reads `key`, or fails when the answer leaves one of the fields out.
+///
+/// A missing field is not an empty one. Without its labels an issue could belong
+/// to another GitHub issue, and without its status it could be a closed copy.
+async fn read_issue(client: &AtlassianClient, key: &str) -> Result<IssueState> {
     let options = V3GetIssueOptions::new().with_fields(["summary", "labels", "status"]);
-    client
+    let fields = client
         .v3()
         .get_issue_with(key, &options)
         .await
@@ -286,21 +300,25 @@ async fn read_issue(client: &AtlassianClient, key: &str) -> Result<V3Issue> {
                 "Could not read the existing Jira issue {}, so it was not changed",
                 preview(key)
             )
-        })
-}
-
-/// Whether the issue's status is in Jira's `done` category.
-///
-/// The category and not the status name or the resolution: names are chosen per
-/// project, and not every project sets a resolution when an issue is closed.
-fn is_resolved(issue: &V3Issue) -> bool {
-    issue
-        .fields
+        })?
+        .fields;
+    let category = fields
         .status
-        .as_ref()
-        .and_then(|status| status.status_category.as_ref())
-        .and_then(|category| category.key.as_deref())
-        == Some("done")
+        .and_then(|status| status.status_category)
+        .and_then(|category| category.key);
+    let (Some(summary), Some(labels), Some(category)) = (fields.summary, fields.labels, category)
+    else {
+        anyhow::bail!(
+            "Jira answered for {} without its summary, labels or status category, so it was not \
+             changed",
+            preview(key)
+        );
+    };
+    Ok(IssueState {
+        summary,
+        labels,
+        resolved: category == "done",
+    })
 }
 
 /// The event the fields of `key` were last written from, if the issue says so.
@@ -310,7 +328,17 @@ async fn stored_source(client: &AtlassianClient, key: &str) -> Result<Option<Sou
         .get_property(key, &source_property()?)
         .await
         .context("Could not read which event the Jira issue was last updated from")?;
-    Ok(property.and_then(|property| serde_json::from_value(property.value).ok()))
+    let Some(property) = property else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        !property.value.is_null(),
+        "Jira answered without the value of the property that says which event {} was last updated \
+         from",
+        preview(key)
+    );
+    // Anything else is not what this Action stores. The next update replaces it.
+    Ok(serde_json::from_value(property.value).ok())
 }
 
 /// The one edit the target gets: the rule's fields, the identity label, or both.
@@ -410,6 +438,10 @@ async fn comment_once(
 }
 
 /// Whether a comment on `key` carries `marker`, newest first.
+///
+/// "No" needs an answer that shows what the comments say, so one that leaves out
+/// a body or the count is an error. A count higher than what Jira serves is not:
+/// it can include comments this account may not see, and those are not its own.
 async fn has_marker(client: &AtlassianClient, key: &str, marker: &str) -> Result<bool> {
     let mut options = V3GetCommentsOptions::new()
         .with_max_results(COMMENT_PAGE_SIZE)
@@ -419,6 +451,8 @@ async fn has_marker(client: &AtlassianClient, key: &str, marker: &str) -> Result
             client.v3().get_comments(key, &options).await.context(
                 "Could not read the comments of the existing Jira issue, so none was added",
             )?;
+        let complete =
+            page.total.is_some() && page.comments.iter().all(|comment| comment.body.is_some());
         for comment in &page.comments {
             // The marker is plain ASCII with nothing JSON escapes, so it reads
             // the same inside the serialized body whatever node holds it.
@@ -426,6 +460,11 @@ async fn has_marker(client: &AtlassianClient, key: &str, marker: &str) -> Result
                 return Ok(true);
             }
         }
+        anyhow::ensure!(
+            complete,
+            "Jira did not return every comment of {}, so none was added",
+            preview(key)
+        );
         match page.next_start_at() {
             Some(next) => options = options.with_start_at(next),
             None => return Ok(false),
@@ -516,14 +555,10 @@ async fn demote(
     winner: &str,
 ) -> Result<bool> {
     let issue = read_issue(client, &duplicate.issue_key).await?;
-    if is_resolved(&issue) && !rule.reconciles_resolved_issues() {
+    if issue.resolved && !rule.reconciles_resolved_issues() {
         return Ok(false);
     }
-    let carries_label = issue
-        .fields
-        .labels
-        .is_some_and(|labels| labels.iter().any(|value| value == label));
-    if !carries_label {
+    if !issue.labels.iter().any(|value| value == label) {
         return Ok(false);
     }
 
@@ -1355,6 +1390,146 @@ mod tests {
             assert_eq!(outcome.updated, !expected.is_empty(), "{name}");
             assert_eq!(sent(&writes(&mock).await), expected, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_leaves_something_out_changes_nothing() {
+        let skip = rule("    on_existing: comment\n");
+        let adopt = rule("    migration:\n      adopt: true\n      summary_fallback: true\n");
+        let copies = [
+            issue(9, &[&canonical()], "done"),
+            issue(10, &[&canonical()], "new"),
+        ];
+        let mut unlabelled = issue(9, &[], "new");
+        unlabelled["fields"]["summary"] = json!(summary(&adopt));
+        let only = [unlabelled];
+
+        for (rule, found, expected) in [
+            (
+                &skip,
+                &copies[..],
+                ("POST".to_string(), comments_of("KAN-10")),
+            ),
+            (&adopt, &only[..], ("PUT".to_string(), path_of("KAN-9"))),
+        ] {
+            let mock = jira_with(found).await;
+            run(&mock, rule, &event()).await.unwrap();
+            assert_eq!(sent(&writes(&mock).await), [expected]);
+
+            // The search is as before. Only the fresh read of KAN-9 is short.
+            for path in [
+                &["fields", "labels"][..],
+                &["fields", "summary"],
+                &["fields", "status"],
+                &["fields", "status", "statusCategory"],
+                &["fields", "status", "statusCategory", "key"],
+            ] {
+                let mut fresh = found.to_vec();
+                let (last, parents) = path.split_last().unwrap();
+                let parent = parents.iter().fold(&mut fresh[0], |at, key| &mut at[*key]);
+                parent.as_object_mut().unwrap().remove(*last).unwrap();
+                let mock = jira_that_answers(vec![hits(found)], Step::status(500), &fresh).await;
+
+                let error = run(&mock, rule, &event()).await.unwrap_err();
+
+                assert!(format!("{error:#}").contains("without its summary, labels or status"));
+                assert!(writes(&mock).await.is_empty(), "{path:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_past_event_or_comment_that_cannot_be_read_stops_the_write_it_guards() {
+        let (update, comment) = (
+            rule("    on_existing: update\n"),
+            rule("    on_existing: comment\n"),
+        );
+        let found = [issue(7, &[&canonical()], "new")];
+        for (rule, route, answer) in [
+            (
+                &update,
+                property_of("KAN-7"),
+                json!({"key": SOURCE_PROPERTY}),
+            ),
+            (
+                &comment,
+                comments_of("KAN-7"),
+                json!({"comments": [{"id": "1"}], "startAt": 0, "total": 1}),
+            ),
+            (&comment, comments_of("KAN-7"), json!({})),
+        ] {
+            let mock = JiraMock::start().await;
+            mock.stub("POST", SEARCH, hits(&found)).await;
+            mock.stub("GET", &path_of("KAN-7"), Step::json(200, &found[0]))
+                .await;
+            mock.stub("GET", &route, Step::json(200, &answer)).await;
+
+            let error = run(&mock, rule, &event()).await.unwrap_err();
+
+            assert!(format!("{error:#}").starts_with("Jira "), "{error:#}");
+            assert!(writes(&mock).await.is_empty(), "{answer}");
+        }
+
+        // A count that includes comments this account cannot see is no reason.
+        let mock = JiraMock::start().await;
+        mock.stub("POST", SEARCH, hits(&found)).await;
+        mock.stub("GET", &path_of("KAN-7"), Step::json(200, &found[0]))
+            .await;
+        mock.stub(
+            "GET",
+            &comments_of("KAN-7"),
+            Step::json(200, &json!({"comments": [], "startAt": 0, "total": 1})),
+        )
+        .await;
+        mock.stub(
+            "POST",
+            &comments_of("KAN-7"),
+            Step::json(201, &json!({"id": "2"})),
+        )
+        .await;
+        assert!(run(&mock, &comment, &event()).await.unwrap().updated);
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_left_alone_when_the_last_read_of_it_is_short() {
+        let rule = rule("    on_existing: comment\n");
+        let copies = [
+            issue(9, &[&canonical()], "new"),
+            issue(10, &[&canonical()], "new"),
+        ];
+        let mut short = copies[1].clone();
+        short["fields"]["status"] = json!({"name": "any"});
+
+        let mock = JiraMock::start().await;
+        mock.stub("POST", SEARCH, hits(&copies)).await;
+        mock.stub("GET", &path_of("KAN-9"), Step::json(200, &copies[0]))
+            .await;
+        mock.script(
+            "GET",
+            &path_of("KAN-10"),
+            vec![Step::json(200, &copies[1]), Step::json(200, &short)],
+        )
+        .await;
+        for key in ["KAN-9", "KAN-10"] {
+            mock.stub(
+                "GET",
+                &comments_of(key),
+                Step::json(200, &json!({"comments": [], "total": 0})),
+            )
+            .await;
+        }
+        mock.stub(
+            "POST",
+            &comments_of("KAN-9"),
+            Step::json(201, &json!({"id": "1"})),
+        )
+        .await;
+
+        assert!(run(&mock, &rule, &event()).await.unwrap().updated);
+        assert_eq!(
+            sent(&writes(&mock).await),
+            [("POST".to_string(), comments_of("KAN-9"))]
+        );
     }
 
     #[tokio::test]
