@@ -1256,12 +1256,6 @@ mod tests {
             .await;
         mock.stub("PUT", "/rest/api/3/issue/KAN-42", Step::status(204))
             .await;
-        mock.stub(
-            "PUT",
-            "/rest/api/3/issue/KAN-42/properties/threatflux.source-event",
-            Step::status(201),
-        )
-        .await;
 
         let temp_root = unique_temp_dir("threatflux-atlassian-action");
         fs::create_dir_all(&temp_root).expect("temp dir should be created");

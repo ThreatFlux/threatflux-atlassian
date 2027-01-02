@@ -42,13 +42,14 @@ use crate::config::RuleConfig;
 use crate::github::GitHubIssueEvent;
 use crate::rules::{render_template, RuleMatch};
 use anyhow::{Context, Result};
+use serde_json::{json, Value};
 use threatflux_atlassian_sdk::adf::{
     text_to_adf_bounded, AdfBlock, AdfDocument, AdfInline, AdfLimits, RichText, TRUNCATION_MARKER,
 };
 use threatflux_atlassian_sdk::jql::JqlBuilder;
 use threatflux_atlassian_sdk::search::SearchRequest;
 use threatflux_atlassian_sdk::v3::{
-    V3CreateIssueFields, V3CreateIssueRequest, V3NamedRef, V3ProjectRef, V3User,
+    IssuePropertyKey, V3CreateIssueFields, V3CreateIssueRequest, V3NamedRef, V3ProjectRef, V3User,
 };
 use threatflux_atlassian_sdk::{AtlassianClient, AtlassianError};
 
@@ -291,7 +292,35 @@ pub fn build_create_issue_request_with_limits(
         .filter(|value| !value.is_empty())
         .map(V3User::by_account_id);
 
-    Ok(V3CreateIssueRequest::new(fields))
+    let mut request = V3CreateIssueRequest::new(fields);
+    // Only for a rule that updates issues, because nothing else reads it.
+    if let Some(source) = rule
+        .updates_existing()
+        .then(|| source_event(event))
+        .flatten()
+    {
+        request = request.with_property(source_property()?, source);
+    }
+    Ok(request)
+}
+
+/// The issue property that holds the event the fields were last written from.
+pub(crate) const SOURCE_PROPERTY: &str = "threatflux.source-event";
+
+pub(crate) fn source_property() -> Result<IssuePropertyKey> {
+    Ok(IssuePropertyKey::new(SOURCE_PROPERTY)?)
+}
+
+/// What that property holds: the GitHub issue and when the event changed it.
+///
+/// `None` for an event without a time, because there is nothing to compare later
+/// ones with.
+fn source_event(event: &GitHubIssueEvent) -> Option<Value> {
+    event
+        .issue
+        .updated_at
+        .as_deref()
+        .map(|updated_at| json!({"issueId": event.issue.id, "updatedAt": updated_at}))
 }
 
 /// The summary a create or an update writes: `jira.summary` rendered and cut to

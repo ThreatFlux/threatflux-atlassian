@@ -540,7 +540,7 @@ pub enum LadderTier {
 
 impl LadderTier {
     /// Sort position: lower is higher precedence.
-    const fn order(&self) -> (u8, usize) {
+    pub(crate) const fn order(&self) -> (u8, usize) {
         match self {
             Self::Canonical => (0, 0),
             Self::Legacy { rung, .. } => (1, *rung),

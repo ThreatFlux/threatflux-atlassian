@@ -37,6 +37,8 @@ use crate::adf::RichText;
 use crate::client::{preview, Idempotency};
 use crate::error::{AtlassianError, Result};
 
+use super::property::{IssueProperty, IssuePropertyKey};
+
 /// The Jira field ids [`V3CreateIssueFields`] models as members of its own.
 ///
 /// A custom field may not carry one of these. [`custom_fields`] is
@@ -620,24 +622,66 @@ impl V3CreateIssueFields {
     }
 }
 
+/// Stages `value` under `key`, replacing a value already staged for it.
+fn stage_property(properties: &mut Vec<IssueProperty>, key: IssuePropertyKey, value: Value) {
+    let key = key.into_string();
+    properties.retain(|property| property.key != key);
+    properties.push(IssueProperty { key, value });
+}
+
 /// A `POST /rest/api/3/issue` request.
+///
+/// ```
+/// use threatflux_atlassian_sdk::v3::{
+///     IssuePropertyKey, V3CreateIssueFields, V3CreateIssueRequest, V3NamedRef, V3ProjectRef,
+/// };
+/// use serde_json::json;
+///
+/// let fields = V3CreateIssueFields::new(
+///     V3ProjectRef::by_key("KAN"),
+///     "Upgrade openssl",
+///     V3NamedRef::by_name("Task"),
+/// );
+/// let request = V3CreateIssueRequest::new(fields)
+///     .with_property(IssuePropertyKey::new("threatflux.source-event")?, json!({"issue": 7}));
+///
+/// assert_eq!(
+///     serde_json::to_value(&request)?["properties"],
+///     json!([{"key": "threatflux.source-event", "value": {"issue": 7}}])
+/// );
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
 pub struct V3CreateIssueRequest {
     /// The fields to set on the new issue.
     pub fields: V3CreateIssueFields,
+    /// The issue properties to set on it, in the same request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<IssueProperty>,
 }
 
 impl V3CreateIssueRequest {
     /// A create request for `fields`.
     pub const fn new(fields: V3CreateIssueFields) -> Self {
-        Self { fields }
+        Self {
+            fields,
+            properties: Vec::new(),
+        }
+    }
+
+    /// Stages an issue property, replacing a value already staged for `key`.
+    #[must_use]
+    pub fn with_property(mut self, key: IssuePropertyKey, value: impl Into<Value>) -> Self {
+        stage_property(&mut self.properties, key, value.into());
+        self
     }
 
     /// Normalizes every rich-text member into the one v3 wire form.
     pub(crate) fn into_wire(self) -> Result<Self> {
         Ok(Self {
             fields: self.fields.into_wire()?,
+            properties: self.properties,
         })
     }
 }
@@ -705,6 +749,10 @@ pub struct V3UpdateIssueRequest {
     /// single-key operation objects, such as `[{"add": "a-label"}]`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub update: BTreeMap<String, Value>,
+    /// The issue properties to set in the same request, so that the fields and
+    /// a note about where they came from cannot be stored one without the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<IssueProperty>,
 }
 
 impl V3UpdateIssueRequest {
@@ -713,6 +761,7 @@ impl V3UpdateIssueRequest {
         Self {
             fields: BTreeMap::new(),
             update: BTreeMap::new(),
+            properties: Vec::new(),
         }
     }
 
@@ -737,19 +786,26 @@ impl V3UpdateIssueRequest {
         self
     }
 
+    /// Stages an issue property, replacing a value already staged for `key`.
+    #[must_use]
+    pub fn with_property(mut self, key: IssuePropertyKey, value: impl Into<Value>) -> Self {
+        stage_property(&mut self.properties, key, value.into());
+        self
+    }
+
     /// Whether this request would change nothing.
     ///
     /// A `PUT` with an empty body is refused before it is sent: Jira answers it
     /// with a 400, and a write that cannot succeed should not consume a retry
     /// budget or a rate-limit token.
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.update.is_empty()
+        self.fields.is_empty() && self.update.is_empty() && self.properties.is_empty()
     }
 
     /// Whether replaying this request could duplicate a server-side effect.
     ///
-    /// A `fields`-only update is `Idempotency::Safe`: it sets values, so a
-    /// replay converges on the same issue. An update carrying operations is
+    /// An update of `fields` and `properties` alone is `Idempotency::Safe`: it
+    /// sets values, so a replay converges on the same issue. An update carrying operations is
     /// `Idempotency::UnsafeWrite`, because `{"comment": [{"add": ...}]}` is a
     /// legal member of that map and replaying it posts a second comment. The
     /// distinction is per-request rather than per-method, which is the whole
@@ -830,6 +886,7 @@ mod tests {
     use crate::adf::RichText;
     use crate::client::Idempotency;
     use crate::error::AtlassianError;
+    use crate::v3::property::IssuePropertyKey;
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
 
@@ -1312,6 +1369,38 @@ mod tests {
                 .with_update("comment", json!([{"add": {"body": "hi"}}]))
                 .idempotency(),
             Idempotency::UnsafeWrite
+        );
+    }
+
+    #[test]
+    fn properties_travel_with_the_fields_and_keep_one_value_per_key() {
+        let key = || IssuePropertyKey::new("threatflux.source-event").unwrap();
+        let expected = json!([
+            {"key": "other", "value": null},
+            {"key": "threatflux.source-event", "value": {"issue": 8}},
+        ]);
+
+        let create = V3CreateIssueRequest::new(minimal_fields().with_description("text"))
+            .with_property(key(), json!({"issue": 7}))
+            .with_property(IssuePropertyKey::new("other").unwrap(), Value::Null)
+            .with_property(key(), json!({"issue": 8}))
+            .into_wire()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&create).unwrap()["properties"],
+            expected
+        );
+
+        let update = V3UpdateIssueRequest::new()
+            .with_property(IssuePropertyKey::new("other").unwrap(), Value::Null)
+            .with_property(key(), json!({"issue": 8}));
+        assert!(!update.is_empty());
+        assert_eq!(update.idempotency(), Idempotency::Safe);
+        let body = serde_json::to_value(&update).unwrap();
+        assert_eq!(body, json!({"properties": expected}));
+        assert_eq!(
+            serde_json::from_value::<V3UpdateIssueRequest>(body).unwrap(),
+            update
         );
     }
 

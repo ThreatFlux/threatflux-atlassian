@@ -10,15 +10,17 @@
 //!
 //! The lookup is a search, and Jira's search index can lag behind the issues. So
 //! the issue is fetched first, and its labels and status are taken from that
-//! read. If no label of the rule is on it any more, nothing is changed and the
+//! read. If the issue no longer matches, or matches on less than the search said
+//! (its label is gone and only the summary is left), nothing is changed and the
 //! run fails: the search result cannot be trusted yet.
 //!
 //! # A run that is repeated, or comes late
 //!
 //! A re-run sends the payload of the original event, so it can carry an older
-//! state of the GitHub issue than Jira already shows. Each update stores the
-//! event's `updated_at` in an issue property, and an update from an older event
-//! is left out.
+//! state of the GitHub issue than Jira already shows. So the event's
+//! `updated_at` is stored in an issue property, and an update from an older event
+//! is left out. The property travels in the request that writes the fields, the
+//! create as well as the edit, so Jira cannot hold one without the other.
 //!
 //! Each comment ends with a marker derived from the GitHub event, and a delivery
 //! whose marker is already on the issue adds none. That covers a re-run. It does
@@ -40,7 +42,7 @@
 
 use crate::config::RuleConfig;
 use crate::github::GitHubIssueEvent;
-use crate::jira::{build_create_issue_request, truncate_chars};
+use crate::jira::{build_create_issue_request, source_property, truncate_chars};
 use crate::output::preview;
 use crate::rules::dedupe::{duplicate_label, Candidate, LadderTier, LookupPlan};
 use crate::rules::RuleMatch;
@@ -49,8 +51,7 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use threatflux_atlassian_sdk::adf::text_to_adf;
 use threatflux_atlassian_sdk::v3::{
-    IssuePropertyKey, V3CommentOrder, V3GetCommentsOptions, V3GetIssueOptions, V3Issue,
-    V3UpdateIssueRequest,
+    V3CommentOrder, V3GetCommentsOptions, V3GetIssueOptions, V3Issue, V3UpdateIssueRequest,
 };
 use threatflux_atlassian_sdk::AtlassianClient;
 
@@ -62,9 +63,6 @@ const MARKER_HEX_CHARS: usize = 20;
 
 /// Comments asked for per page while looking for a marker.
 const COMMENT_PAGE_SIZE: u32 = 100;
-
-/// The issue property that holds the event the fields were last written from.
-const SOURCE_PROPERTY: &str = "threatflux.source-event";
 
 /// The link type a demoted duplicate gets. Jira Cloud ships it on every site; it
 /// reads "duplicates" from the issue that carries it.
@@ -137,9 +135,6 @@ pub(crate) async fn apply(
             .context("Could not update the existing Jira issue; the delivery can be run again")?;
         reconciled.changed = true;
     }
-    if rewrites {
-        record_source(client, delivery.event, key).await?;
-    }
 
     if rule.comments_on_existing() {
         reconciled.changed |= comment_once(client, delivery, key).await?;
@@ -178,8 +173,8 @@ async fn choose_target<'a>(
         .context("No existing Jira issue to reconcile the delivery with")?;
     let Some(best) = read_target(client, plan, first).await? else {
         anyhow::bail!(
-            "Jira's search returned {}, but the issue itself no longer matches the rule. Nothing \
-             was changed; run the delivery again once Jira's index has caught up",
+            "Jira's search returned {}, but the issue itself no longer carries what it was found \
+             by. Nothing was changed; run the delivery again once Jira's index has caught up",
             preview(&first.issue_key)
         );
     };
@@ -200,7 +195,12 @@ async fn choose_target<'a>(
     Ok(best)
 }
 
-/// Reads `candidate`, or `None` when the rule no longer claims it.
+/// Reads `candidate`, or `None` when the rule no longer claims it, or claims it
+/// only on a lower rung than the search did.
+///
+/// The ranking is what the search said. An issue that lost the label it was
+/// ranked by must not keep that place on the strength of its summary, because
+/// another issue may carry the label now.
 async fn read_target<'a>(
     client: &AtlassianClient,
     plan: &LookupPlan,
@@ -211,6 +211,7 @@ async fn read_target<'a>(
     let labels = issue.fields.labels.unwrap_or_default();
     Ok(plan
         .tier_of(&labels, issue.fields.summary.as_deref())
+        .filter(|tier| tier.order() <= candidate.tier.order())
         .map(|tier| Target {
             candidate,
             tier,
@@ -247,14 +248,10 @@ fn is_resolved(issue: &V3Issue) -> bool {
         == Some("done")
 }
 
-fn source_property() -> Result<IssuePropertyKey> {
-    Ok(IssuePropertyKey::new(SOURCE_PROPERTY)?)
-}
-
 /// Whether the fields of `key` were last written from a newer event of the same
 /// GitHub issue.
 ///
-/// An event without a usable time, and an issue no update has touched, are never
+/// An event without a usable time, and an issue that holds no event, are never
 /// superseded.
 async fn is_superseded(
     client: &AtlassianClient,
@@ -294,29 +291,6 @@ fn is_later(left: &str, right: &str) -> bool {
     comparable(left) && comparable(right) && left > right
 }
 
-async fn record_source(
-    client: &AtlassianClient,
-    event: &GitHubIssueEvent,
-    key: &str,
-) -> Result<()> {
-    if event.issue.updated_at.is_none() {
-        return Ok(());
-    }
-    client
-        .v3()
-        .set_property(
-            key,
-            &source_property()?,
-            &json!({"issueId": event.issue.id, "updatedAt": event.issue.updated_at}),
-        )
-        .await
-        .context(
-            "The Jira issue was updated, but which event it was updated from could not be stored; \
-             the delivery can be run again",
-        )?;
-    Ok(())
-}
-
 /// The one edit the target gets: the rule's fields, the identity label, or both.
 ///
 /// `summary`, `description` and `priority` are what the rule renders from the
@@ -338,7 +312,9 @@ fn build_update(
     let mut label_operations = Vec::new();
 
     if rewrites {
-        let fields = build_create_issue_request(rule, event, rule_match)?.fields;
+        let create = build_create_issue_request(rule, event, rule_match)?;
+        request.properties = create.properties;
+        let fields = create.fields;
         // `null` clears the field. A create leaves the key out instead, but here
         // that would keep a text the rule no longer renders.
         let description = match fields.description {
@@ -512,9 +488,10 @@ async fn demote(
 
 #[cfg(test)]
 mod tests {
-    use super::{delivery_marker, is_later, MARKER_PREFIX, SOURCE_PROPERTY};
+    use super::{delivery_marker, is_later, MARKER_PREFIX};
     use crate::config::{load_config_from_str, RuleConfig};
     use crate::github::{load_issue_event_from_str, GitHubIssueEvent};
+    use crate::jira::SOURCE_PROPERTY;
     use crate::rules::dedupe::{canonical_label, v0_label};
     use crate::rules::evaluate_rule;
     use crate::{run_rule, ActionOutcome};
@@ -587,25 +564,26 @@ mod tests {
 
     /// A Jira that holds `issues`, takes every edit and has no comments yet.
     async fn jira_with(issues: &[Value]) -> JiraMock {
+        let created = Step::json(201, &json!({"id": "99", "key": "KAN-99"}));
+        jira_that_answers(vec![hits(issues)], created, issues).await
+    }
+
+    fn hits(issues: &[Value]) -> Step {
+        Step::json(200, &json!({"issues": issues, "isLast": true}))
+    }
+
+    /// The same Jira, with a search and a create that need not agree with what
+    /// it holds. The first answer mounted for a route wins, so a test that needs
+    /// another one cannot add it later.
+    async fn jira_that_answers(searches: Vec<Step>, create: Step, issues: &[Value]) -> JiraMock {
         let mock = JiraMock::start().await;
-        mock.stub(
-            "POST",
-            SEARCH,
-            Step::json(200, &json!({"issues": issues, "isLast": true})),
-        )
-        .await;
-        mock.stub(
-            "POST",
-            CREATE,
-            Step::json(201, &json!({"id": "99", "key": "KAN-99"})),
-        )
-        .await;
+        mock.script("POST", SEARCH, searches).await;
+        mock.stub("POST", CREATE, create).await;
         for issue in issues {
             let key = issue["key"].as_str().unwrap();
             mock.stub("GET", &path_of(key), Step::json(200, issue))
                 .await;
             mock.stub("PUT", &path_of(key), Step::status(204)).await;
-            mock.stub("PUT", &property_of(key), Step::status(201)).await;
             mock.stub(
                 "GET",
                 &comments_of(key),
@@ -641,16 +619,12 @@ mod tests {
         run_rule(&client, rule, event, &matched).await
     }
 
-    /// Every request that could have changed what a reader of Jira sees, in order.
+    /// Every request that could have changed something in Jira, in order.
     async fn writes(mock: &JiraMock) -> Vec<RecordedRequest> {
         mock.journal()
             .await
             .into_iter()
-            .filter(|request| {
-                request.method != "GET"
-                    && request.path != SEARCH
-                    && !request.path.ends_with(SOURCE_PROPERTY)
-            })
+            .filter(|request| request.method != "GET" && request.path != SEARCH)
             .collect()
     }
 
@@ -690,12 +664,12 @@ mod tests {
             json!({"labels": [{"add": "dependabot"}]}),
             "labels are added one by one, never replaced"
         );
-        let journal = mock.journal().await;
-        let recorded = journal.last().unwrap();
-        assert_eq!(recorded.path, property_of("KAN-7"));
         assert_eq!(
-            recorded.body_json().unwrap(),
-            json!({"issueId": 2_147_000_001_u64, "updatedAt": "2026-05-04T12:41:07Z"})
+            body["properties"],
+            json!([{
+                "key": SOURCE_PROPERTY,
+                "value": {"issueId": 2_147_000_001_u64, "updatedAt": "2026-05-04T12:41:07Z"},
+            }])
         );
     }
 
@@ -737,13 +711,13 @@ mod tests {
                 ],
                 "the label and the comment do not depend on the order: {updated_at}"
             );
-            assert_eq!(
-                writes[0].body_json().unwrap().get("fields").is_some(),
-                rewrites,
-                "{issue_id} {updated_at}"
-            );
-            mock.assert_call_count("PUT", &property_of("KAN-7"), usize::from(rewrites))
-                .await;
+            for member in ["fields", "properties"] {
+                assert_eq!(
+                    writes[0].body_json().unwrap().get(member).is_some(),
+                    rewrites,
+                    "{member} {issue_id} {updated_at}"
+                );
+            }
         }
 
         assert!(is_later("2027-01-01T00:00:00Z", "2026-12-31T23:59:59Z"));
@@ -751,6 +725,57 @@ mod tests {
             "2027-01-01T00:00:00+01:00",
             "2026-12-31T23:59:59Z"
         ));
+    }
+
+    #[tokio::test]
+    async fn an_older_event_run_again_rolls_back_neither_a_create_nor_an_update() {
+        let rule = rule("    on_existing: update\n");
+        let found = issue(7, &[&canonical()], "new");
+        let found = std::slice::from_ref(&found);
+        let mut newer = event();
+        newer.issue.updated_at = Some("2026-05-04T12:50:00Z".to_string());
+
+        for (name, searches, create, written) in [
+            ("create", vec![hits(&[])], 201, "POST"),
+            ("lost create", vec![hits(&[]), hits(found)], 503, "POST"),
+            ("update", vec![hits(found)], 400, "PUT"),
+        ] {
+            let answer = Step::json(create, &json!({"id": "7", "key": "KAN-7"}));
+            let mock = jira_that_answers(searches, answer, found).await;
+            let outcome = run(&mock, &rule, &newer).await.unwrap();
+            assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-7"), "{name}");
+
+            // One request, so Jira holds the fields and their event, or neither.
+            let writes_of_newer = writes(&mock).await;
+            assert_eq!(writes_of_newer.len(), 1, "{name}");
+            assert_eq!(writes_of_newer[0].method, written, "{name}");
+            let body = writes_of_newer[0].body_json().unwrap();
+            assert!(body["fields"]["summary"].is_string(), "{name}");
+            let stored = &body["properties"][0];
+            assert_eq!(stored["key"], SOURCE_PROPERTY, "{name}");
+
+            let mock = jira_with(found).await;
+            mock.stub("GET", &property_of("KAN-7"), Step::json(200, stored))
+                .await;
+            let outcome = run(&mock, &rule, &event()).await.unwrap();
+            assert!(outcome.deduped && !outcome.updated, "{name}");
+            assert!(writes(&mock).await.is_empty(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_create_stores_its_event_only_for_a_rule_that_updates_issues() {
+        for (policy, stores) in [
+            ("", false),
+            ("    on_existing: comment\n", false),
+            ("    on_existing: update\n", true),
+        ] {
+            let mock = jira_with(&[]).await;
+            run(&mock, &rule(policy), &event()).await.unwrap();
+
+            let body = writes(&mock).await[0].body_json().unwrap();
+            assert_eq!(body.get("properties").is_some(), stores, "{policy}");
+        }
     }
 
     #[tokio::test]
@@ -1084,6 +1109,31 @@ mod tests {
             );
             assert!(writes(&mock).await.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn an_issue_that_lost_its_label_is_not_written_to_because_of_its_summary() {
+        let rule = rule(
+            "    on_existing: update\n    migration:\n      summary_fallback: true\n      adopt: true\n",
+        );
+        let searched = [
+            issue(7, &[&canonical()], "new"),
+            issue(8, &[&canonical()], "new"),
+        ];
+        // KAN-8 owns the label. KAN-7 lost it after Jira built its index, and
+        // still has the very summary the fallback looks for.
+        let mut stale = issue(7, &[], "new");
+        stale["fields"]["summary"] = json!(summary(&rule));
+        let held = [stale, searched[1].clone()];
+        let mock = jira_that_answers(vec![hits(&searched)], Step::status(500), &held).await;
+
+        let error = format!("{:#}", run(&mock, &rule, &event()).await.unwrap_err());
+
+        assert!(
+            error.contains("KAN-7") && error.contains("Nothing was changed"),
+            "{error}"
+        );
+        assert!(writes(&mock).await.is_empty());
     }
 
     #[tokio::test]

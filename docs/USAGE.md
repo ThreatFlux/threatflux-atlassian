@@ -420,20 +420,21 @@ label is still open, the delivery goes to that one instead. Setting `reconcile` 
 existing issues fails the config load.
 
 Before it writes, the Action reads the issue itself, because Jira's search can lag behind. If the issue no longer
-matches, nothing is changed and the step fails.
+matches, or has lost the label it was found by, nothing is changed and the step fails.
 
-A failed step can be run again. GitHub then sends the original event, which can be older than what Jira shows, so
-each update stores the time of its event in the issue property `threatflux.source-event`, and an older event rewrites
-no fields. Each comment ends with a `tflux-delivery-` marker, and a run that finds its marker adds no second comment.
-The account needs the *Browse projects* and *Edit issues* permissions, *Add comments* to comment, and *Link issues*
-to link duplicates.
+A failed step can be run again. GitHub then sends the original event, which can be older than what Jira shows, so a
+rule that updates stores the time of the event in the issue property `threatflux.source-event`, in the same request as
+the fields, when it creates an issue and when it updates one. An older event then rewrites no fields. Each comment
+ends with a `tflux-delivery-` marker, and a run that finds its marker adds no second comment. The account needs the
+*Browse projects* and *Edit issues* permissions, *Add comments* to comment, and *Link issues* to link duplicates.
 
 Two deliveries can still each create an issue: at the same moment without a `concurrency` group, or within the few
-seconds before Jira's search shows a new issue. When a rule that may write to existing issues later sees more than
-one issue with its label, the one with the lowest Jira ID keeps it. On the others the label gets the ending
-`-duplicate`, and they get a *Duplicate* link to the first. Resolved issues are included only under `reconcile`. None
-is closed or deleted. If Jira refuses that, for example on a site without a *Duplicate* link type, the step logs a
-warning and still succeeds.
+seconds before Jira's search shows a new issue. When a rule that may write to existing issues later sees more than one
+issue with its label, the one with the lowest Jira ID keeps it. On the others the label gets the ending `-duplicate`,
+and they get a *Duplicate* link to the first. Resolved issues are included only under `reconcile`. If the issue with
+the lowest ID is resolved and a copy is still open, both keep the label, under `reconcile` too. None is closed or
+deleted. If Jira refuses that, for example on a site without a *Duplicate* link type, the step logs a warning and
+still succeeds.
 
 #### Dedupe identity
 

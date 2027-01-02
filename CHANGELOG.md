@@ -17,8 +17,11 @@ the notes of its GitHub Release.
 - GitHub Action: `migration.adopt` moves an issue from an older dedupe label to the current one, and
   `migration.summary_fallback` finds issues that never had a label. Both were refused as well.
 - GitHub Action: a rule that may write to existing issues settles duplicates it finds. The lowest Jira ID keeps the
-  dedupe label, and the others are labelled and linked as its duplicates.
+  dedupe label, and the others are labelled and linked as its duplicates. If that one is resolved and a copy is still
+  open, both keep the label.
 - GitHub Action: an `updated` output, `true` when the step changed a Jira issue that already existed.
+- SDK: `with_property` on `V3CreateIssueRequest` and `V3UpdateIssueRequest` sets issue properties in the same request as
+  the fields.
 
 ## [0.8.1] - 2026-12-31
 
