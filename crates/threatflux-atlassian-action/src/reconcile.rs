@@ -23,14 +23,16 @@
 //!
 //! A re-run sends the payload of the original event, so it can carry an older
 //! state of the GitHub issue than Jira already shows. So the event's
-//! `updated_at` is stored in an issue property, and an update from an older
-//! event is left out. An event on any other candidate counts too, whatever
-//! labels the fresh read shows on it: which of them a delivery goes to can
-//! change between runs, for example when somebody reopens one. The property
-//! travels in the request that writes the fields, the create as well as the
-//! edit, so Jira cannot hold one without the other. An issue that two GitHub
-//! issues share holds only the event of the one that wrote last, so an older
-//! event of the other is not recognised there.
+//! `updated_at` is stored in an issue property, and an update from an event
+//! with an earlier time is left out. GitHub gives whole seconds, so two edits
+//! can share a time, and re-running the first can restore its older fields. An
+//! event on any other candidate counts too, whatever labels the fresh read
+//! shows on it: which of them a delivery goes to can change between runs, for
+//! example when somebody reopens one. The property travels in the request that
+//! writes the fields, the create as well as the edit, so Jira cannot hold one
+//! without the other. An issue that two GitHub issues share holds only the
+//! event of the one that wrote last, so an older event of the other is not
+//! recognised there.
 //!
 //! Each comment ends with a marker derived from the GitHub event, and a
 //! delivery whose marker is already on any candidate adds none. That covers a

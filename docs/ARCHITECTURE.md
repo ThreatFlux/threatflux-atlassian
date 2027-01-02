@@ -50,14 +50,14 @@ Jira's search index can lag behind a write:
   is checked for it, even if its labels have changed since the search was indexed, so a repeated delivery does not
   comment twice. Two deliveries at the same moment still can, and so can a repeat of one that is recorded only on an
   issue that has been labelled a duplicate since.
-- An issue property holds the time of the event that the fields were last written from, so that re-running an old
-  delivery does not undo a newer one. It is part of the create or the edit that writes the fields, so Jira cannot hold
-  one without the other. With several candidates, the newest event on any of them counts, even if its labels have
-  changed since, and a copy that holds one is demoted only once the first issue shows an equal or later `updated_at` of
-  the same GitHub issue. Equal times do not prove that it is the same event: GitHub gives whole seconds, so of two edits
-  within one second, a copy with the later can be demoted. Where two GitHub issues share one Jira issue, only the one
-  that wrote last is remembered. The lookup stays on the label: Jira indexes properties for search only when an app
-  declares them.
+- An issue property holds the time of the event that the fields were last written from. An update skips the field
+  rewrite when Jira holds a later time for the same GitHub issue. GitHub gives whole seconds, so two edits can share a
+  time, and re-running the first can restore its older fields. The property is part of the create or the edit that
+  writes the fields, so Jira cannot hold one without the other. With several candidates, the newest event on any of them
+  counts, even if its labels have changed since, and a copy that holds one is demoted only once the first issue shows an
+  equal or later `updated_at` of the same GitHub issue. For the same reason, of two edits within one second, a copy with
+  the later can be demoted. Where two GitHub issues share one Jira issue, only the one that wrote last is remembered.
+  The lookup stays on the label: Jira indexes properties for search only when an app declares them.
 - An older label can name several GitHub issues. It claims nothing that carries another issue's canonical label. Two
   GitHub issues that adopt one Jira issue at the same moment can still both put their label on it.
 
