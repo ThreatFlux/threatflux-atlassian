@@ -644,8 +644,24 @@ const DUPLICATE_SUFFIX: &str = "-duplicate";
 ///
 /// Without it the issue would look like one no scheme ever labelled, and the
 /// summary fallback would hand it to the next GitHub issue with the same title.
+///
+/// An identity label may fill Jira's limit by itself. The suffix then takes the
+/// place of its first characters, which belong to the prefix: the end is what
+/// says which issue the label was for.
 pub(crate) fn duplicate_label(identity_label: &str) -> String {
-    format!("{identity_label}{DUPLICATE_SUFFIX}")
+    let kept = without_overflow(identity_label, 0);
+    format!("{kept}{DUPLICATE_SUFFIX}")
+}
+
+/// What is left of `label` when it, `reserved` more characters and the duplicate
+/// suffix have to fit in Jira's limit. Characters are dropped from the front.
+fn without_overflow(label: &str, reserved: usize) -> &str {
+    let room = MAX_LABEL_CHARS - DUPLICATE_SUFFIX.len();
+    let overflow = (label.chars().count() + reserved).saturating_sub(room);
+    label
+        .char_indices()
+        .nth(overflow)
+        .map_or("", |(start, _)| &label[start..])
 }
 
 /// Whether `label` ends the way [`canonical_label`] does, whatever its prefix.
@@ -661,9 +677,14 @@ fn names_a_github_issue(label: &str) -> bool {
     is_number(parts.next()) && is_number(parts.next()) && parts.next() == Some(CANONICAL_SOURCE_TAG)
 }
 
-/// Whether `label` is `stem` and then exactly `hex_chars` of lowercase hex.
+/// Whether `label` is `stem` and then exactly `hex_chars` of lowercase hex, or
+/// what [`duplicate_label`] makes of such a label.
 fn is_digest_label(label: &str, stem: &str, hex_chars: usize) -> bool {
-    let label = label.strip_suffix(DUPLICATE_SUFFIX).unwrap_or(label);
+    let (label, stem) = label
+        .strip_suffix(DUPLICATE_SUFFIX)
+        .map_or((label, stem), |kept| {
+            (kept, without_overflow(stem, hex_chars))
+        });
     label.strip_prefix(stem).is_some_and(|rest| {
         rest.len() == hex_chars
             && rest
@@ -931,10 +952,10 @@ fn classify_candidate(plan: &LookupPlan, issue: &SearchIssue) -> Option<Candidat
 #[cfg(test)]
 mod tests {
     use super::{
-        build_lookup_plan, canonical_label, rank_candidates, rule_identity_label,
-        rule_label_prefix, try_canonical_label, v0_label, Candidate, LabelDigest, LabelError,
-        LadderTier, LegacyLabelSpec, LookupOptions, PreimagePrefix, DEDUPE_IDENTITY_FIELDS,
-        DEFAULT_LABEL_PREFIX, LOOKUP_FIELDS, MAX_LABEL_CHARS,
+        build_lookup_plan, canonical_label, duplicate_label, rank_candidates, rule_identity_label,
+        rule_label_prefix, try_canonical_label, v0_label, validate_label, Candidate, LabelDigest,
+        LabelError, LadderTier, LegacyLabelSpec, LookupOptions, PreimagePrefix,
+        DEDUPE_IDENTITY_FIELDS, DEFAULT_LABEL_PREFIX, LOOKUP_FIELDS, MAX_LABEL_CHARS,
     };
     use crate::config::{
         load_config_from_str, RuleConfig, DEDUPE_IDENTITY_REPO_ISSUE, DEFAULT_DEDUPE_IDENTITY,
@@ -1492,6 +1513,42 @@ mod tests {
                 spec_id: "v0-sha256-12".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn a_duplicate_label_fits_the_limit_and_keeps_the_issue_out_of_the_summary_fallback() {
+        const SUMMARY: &str = "[Dependabot][High] Bump openssl";
+        let event = parse_event("issues-opened-dependabot-high");
+
+        for identity in [DEDUPE_IDENTITY_REPO_ISSUE, DEDUPE_IDENTITY_FIELDS] {
+            let mut rule = shipped_rule();
+            rule.jira.dedupe.identity = identity.to_string();
+            rule.jira.dedupe.label_prefix = Some("y".to_string());
+            let bare = rule_identity_label(&rule, &event).unwrap().len();
+
+            for length in [60, 245, 246, 254, 255] {
+                // `y` first, so that a cut at the wrong end is seen.
+                let prefix = format!("y{}", "x".repeat(length - bare));
+                rule.jira.dedupe.label_prefix = Some(prefix);
+                let label = rule_identity_label(&rule, &event).unwrap();
+                let context = format!("{identity} {length}");
+                assert_eq!(label.len(), length, "{context}");
+
+                let duplicate = duplicate_label(&label);
+                validate_label(&duplicate).unwrap();
+                assert_eq!(duplicate.len(), MAX_LABEL_CHARS.min(length + 10));
+                assert_eq!(duplicate.starts_with('y'), length <= 245, "{context}");
+
+                let options = LookupOptions::default().with_summary_fallback(SUMMARY);
+                let plan = build_lookup_plan(&rule, &event, &options).unwrap();
+                assert_eq!(plan.tier_of(&[duplicate], Some(SUMMARY)), None, "{context}");
+                assert_eq!(
+                    plan.tier_of(&[], Some(SUMMARY)),
+                    Some(LadderTier::SummaryFallback),
+                    "{context}"
+                );
+            }
+        }
     }
 
     #[test]

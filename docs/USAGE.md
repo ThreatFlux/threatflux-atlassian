@@ -434,10 +434,10 @@ link duplicates.
 Two deliveries can still each create an issue: at the same moment without a `concurrency` group, or within the few
 seconds before Jira's search shows a new issue. When a rule that may write to existing issues later sees more than one
 issue with its label, the one with the lowest Jira ID keeps it. On the others the label gets the ending `-duplicate`,
-and they get a *Duplicate* link to the first. Resolved issues are included only under `reconcile`. If the issue with
-the lowest ID is resolved and a copy is still open, both keep the label, under `reconcile` too. None is closed or
-deleted. If Jira refuses that, for example on a site without a *Duplicate* link type, the step logs a warning and
-still succeeds.
+and they get a *Duplicate* link to the first. A label that would get longer than Jira's 255 characters loses its first
+ones. Resolved issues are included only under `reconcile`. If the issue with the lowest ID is resolved and a copy is
+still open, both keep the label, under `reconcile` too. None is closed or deleted. If Jira refuses that, for example
+on a site without a *Duplicate* link type, the step logs a warning and still succeeds.
 
 #### Dedupe identity
 
