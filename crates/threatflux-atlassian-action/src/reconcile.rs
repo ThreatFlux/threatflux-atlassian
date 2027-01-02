@@ -56,7 +56,9 @@
 //! left alone never takes the label away from it, so two runs that disagree about
 //! the status cannot strip both. A copy also keeps its label while it shows an
 //! event that the first issue has not caught up with, because that event is what
-//! stops older ones.
+//! stops older ones. Caught up means an equal or later `updated_at`. That does
+//! not prove it is the same event: GitHub gives whole seconds, so two edits
+//! within one look alike here.
 
 use crate::config::RuleConfig;
 use crate::github::GitHubIssueEvent;
@@ -177,36 +179,18 @@ pub(crate) async fn apply(
         return Ok(reconciled);
     }
 
-    // Every other candidate can hold a later event. Only a canonical one is a copy
-    // that may lose its label: an older label can name another GitHub issue.
-    let mut peers = Vec::new();
-    for peer in others
-        .iter()
-        .filter(|other| rule.updates_existing() || other.is_canonical())
-    {
-        peers.push((
-            peer,
-            stored_source(client, &peer.candidate.issue_key).await?,
-        ));
-    }
-    let mut source = if rule.updates_existing() || !peers.is_empty() {
-        stored_source(client, key).await?
-    } else {
-        None
-    };
-
-    // The others count as well: an older state must not be written here because
-    // the newer one went to another issue.
+    // Any candidate can hold a later event, and an older state must not be
+    // written here because the newer one went to another issue.
     let ours = SourceEvent::of(delivery.event);
-    let superseded = ours.as_ref().is_some_and(|ours| {
-        peers
-            .iter()
-            .map(|(_, stored)| stored)
-            .chain([&source])
-            .flatten()
-            .any(|stored| stored.supersedes(ours))
-    });
-    if superseded && rule.updates_existing() {
+    let mut superseded = false;
+    if let Some(ours) = ours.as_ref().filter(|_| rule.updates_existing()) {
+        for candidate in &targets {
+            superseded |= stored_source(client, &candidate.candidate.issue_key)
+                .await?
+                .is_some_and(|stored| stored.supersedes(ours));
+        }
+    }
+    if superseded {
         tracing::warn!(
             "Jira already shows a newer state of the GitHub issue, so this older delivery did not rewrite any fields"
         );
@@ -226,23 +210,17 @@ pub(crate) async fn apply(
         reconciled.changed |= comment_once(client, delivery, key, others).await?;
     }
 
-    // Only the lowest id takes the label from others. See the module docs.
-    if rewrites && ours.is_some() {
-        source = ours;
-    }
-    let copies = || peers.iter().filter(|(peer, _)| peer.is_canonical());
-    if copies().all(|(copy, _)| target.id() < copy.id()) {
-        for (copy, stored) in copies() {
-            let caught_up = stored
-                .as_ref()
-                .is_none_or(|stored| source.as_ref().is_some_and(|source| source.covers(stored)));
-            if !caught_up {
-                tracing::info!(
-                    "A second Jira issue with the same identity label shows an event that the first does not, so it keeps the label until an update reaches the first"
-                );
-                continue;
-            }
-            match demote(client, rule, plan.canonical_label(), copy.candidate, key).await {
+    // Only a canonical one is a copy that may lose its label: an older label can
+    // name another GitHub issue. Only the lowest id takes the label from others.
+    // See the module docs.
+    let mut copies = others
+        .iter()
+        .filter(|other| other.is_canonical())
+        .peekable();
+    if copies.peek().is_some() && copies.clone().all(|copy| target.id() < copy.id()) {
+        for copy in copies {
+            let written = ours.as_ref().filter(|_| rewrites);
+            match settle_copy(client, rule, plan.canonical_label(), copy, key, written).await {
                 Ok(demoted) => reconciled.changed |= demoted,
                 Err(error) => tracing::warn!(
                     reason = %format!("{error:#}"),
@@ -491,6 +469,35 @@ fn comment_text(delivery: Delivery<'_>, marker: &str) -> String {
         quoted(&rule_match.severity_title),
         event.issue.html_url,
     )
+}
+
+/// Demotes `copy`, unless it shows an event that `winner` has not caught up with.
+///
+/// `written` is the event this run wrote to `winner`, if it did. Otherwise the
+/// issue itself says which one it shows.
+async fn settle_copy(
+    client: &AtlassianClient,
+    rule: &RuleConfig,
+    label: &str,
+    copy: &Target<'_>,
+    winner: &str,
+    written: Option<&SourceEvent>,
+) -> Result<bool> {
+    if let Some(held) = stored_source(client, &copy.candidate.issue_key).await? {
+        let caught_up = match written {
+            Some(written) => written.covers(&held),
+            None => stored_source(client, winner)
+                .await?
+                .is_some_and(|shown| shown.covers(&held)),
+        };
+        if !caught_up {
+            tracing::info!(
+                "A second Jira issue with the same identity label shows an event that the first does not, so it keeps the label until an update reaches the first"
+            );
+            return Ok(false);
+        }
+    }
+    demote(client, rule, label, copy.candidate, winner).await
 }
 
 /// Turns the identity label of `duplicate` into a duplicate label and links the
@@ -1345,6 +1352,43 @@ mod tests {
             assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-7"), "{name}");
             assert_eq!(outcome.updated, !expected.is_empty(), "{name}");
             assert_eq!(sent(&writes(&mock).await), expected, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_past_events_stops_only_what_depends_on_it() {
+        let comment = rule("    on_existing: comment\n");
+        let update = rule("    on_existing: update_and_comment\n");
+        let on = |key: &str| vec![("POST".to_string(), comments_of(key))];
+        for (name, rule, statuses, refused, reads, expected) in [
+            // Only the clean-up needs them here. The copy keeps its label.
+            ("comment", &comment, ["new", "new"], "KAN-8", 1, on("KAN-7")),
+            // The higher id cannot demote the other, so nothing needs them.
+            (
+                "no clean-up",
+                &comment,
+                ["done", "new"],
+                "KAN-7",
+                0,
+                on("KAN-8"),
+            ),
+            // Here the fields could be older than what Jira shows.
+            ("update", &update, ["new", "new"], "KAN-8", 1, vec![]),
+        ] {
+            let mock = jira_with(&[
+                issue(7, &[&canonical()], statuses[0]),
+                issue(8, &[&canonical()], statuses[1]),
+            ])
+            .await;
+            mock.stub("GET", &property_of(refused), Step::status(403))
+                .await;
+
+            let outcome = run(&mock, rule, &event()).await;
+
+            assert_eq!(outcome.is_ok(), !expected.is_empty(), "{name}");
+            assert_eq!(sent(&writes(&mock).await), expected, "{name}");
+            mock.assert_call_count("GET", &property_of(refused), reads)
+                .await;
         }
     }
 
