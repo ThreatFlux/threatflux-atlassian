@@ -35,7 +35,9 @@ What the Action does to an issue that exists is in
 Jira's search index can lag behind a write:
 
 - The search only names candidates. The issue is read before anything is written to it, and if it no longer matches, or
-  matches only on a lower rung than the search said, the run fails and changes nothing.
+  matches only on a lower rung than the search said, the run fails and changes nothing. Unless it is open and carries
+  the canonical label, the other candidates are read too and ranked again, because one of them may have got the label
+  since.
 - One row is no proof that there is no duplicate. No run removes a canonical label unless it sees at least two issues
   that carry it.
 - If the search after an uncertain create does not return the new issue, the run reports that and changes nothing.

@@ -14,6 +14,11 @@
 //! (its label is gone and only the summary is left), nothing is changed and the
 //! run fails: the search result cannot be trusted yet.
 //!
+//! Another candidate can match on more than the search said, because a run that
+//! just finished put the label on it. So the candidates are ranked again by what
+//! the reads say. Only an open issue with the canonical label needs no second
+//! look, since nothing ranks above it.
+//!
 //! # A run that is repeated, or comes late
 //!
 //! A re-run sends the payload of the original event, so it can carry an older
@@ -96,6 +101,17 @@ struct Target<'a> {
     resolved: bool,
 }
 
+impl Target<'_> {
+    /// Lower is better: the rung, then open before resolved, then the lowest id.
+    fn rank(&self) -> ((u8, usize), bool, i64) {
+        (
+            self.tier.order(),
+            self.resolved,
+            self.candidate.issue_id.unwrap_or(i64::MAX),
+        )
+    }
+}
+
 /// Applies the rule's policy to the issue the delivery belongs to.
 ///
 /// `candidates` are ranked, and there is at least one.
@@ -159,10 +175,11 @@ pub(crate) async fn apply(
     Ok(reconciled)
 }
 
-/// The best candidate that is still open, or the best one if none is.
+/// The best candidate that is still open, or the best one if none is, ranked by
+/// what the issues hold now.
 ///
-/// Only copies on the same rung as the best one are looked at: a lower rung is a
-/// weaker claim, and an issue being closed does not make it a stronger one.
+/// An open issue wins only over others on its own rung: a lower rung is a weaker
+/// claim, and another issue being closed does not make it a stronger one.
 async fn choose_target<'a>(
     client: &AtlassianClient,
     plan: &LookupPlan,
@@ -171,24 +188,21 @@ async fn choose_target<'a>(
     let first = candidates
         .first()
         .context("No existing Jira issue to reconcile the delivery with")?;
-    let Some(best) = read_target(client, plan, first).await? else {
+    let Some(mut best) = read_target(client, plan, first).await? else {
         anyhow::bail!(
             "Jira's search returned {}, but the issue itself no longer carries what it was found \
              by. Nothing was changed; run the delivery again once Jira's index has caught up",
             preview(&first.issue_key)
         );
     };
-    if !best.resolved {
+    if best.tier == LadderTier::Canonical && !best.resolved {
         return Ok(best);
     }
 
-    for candidate in candidates[1..]
-        .iter()
-        .filter(|candidate| candidate.tier == first.tier)
-    {
-        if let Some(copy) = read_target(client, plan, candidate).await? {
-            if !copy.resolved && copy.tier == best.tier {
-                return Ok(copy);
+    for candidate in &candidates[1..] {
+        if let Some(other) = read_target(client, plan, candidate).await? {
+            if other.rank() < best.rank() {
+                best = other;
             }
         }
     }
@@ -1134,6 +1148,65 @@ mod tests {
             "{error}"
         );
         assert!(writes(&mock).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_issue_that_gained_the_label_outranks_what_the_search_put_first() {
+        let rule = rule(
+            "    on_existing: update\n    update:\n      when_resolved: reconcile\n    migration:\n      summary_fallback: true\n      adopt: true\n",
+        );
+        let titled = |id: u64, labels: &[&str], status: &str| {
+            let mut issue = issue(id, labels, status);
+            issue["fields"]["summary"] = json!(summary(&rule));
+            issue
+        };
+        let (canonical, old) = (canonical(), legacy(&rule));
+
+        // What the search still says about KAN-7 and KAN-8, what they hold, and
+        // the one issue that may be written to.
+        for (name, searched, held, status, target) in [
+            ("adopted", [None, None], [None, Some(&canonical)], "done", 8),
+            ("adopted", [None, None], [None, Some(&canonical)], "new", 8),
+            (
+                "adopted past an old label",
+                [Some(&old), None],
+                [Some(&old), Some(&canonical)],
+                "new",
+                8,
+            ),
+            ("old label", [None, None], [None, Some(&old)], "new", 8),
+            ("control", [None, None], [None, None], "done", 8),
+            ("control", [None, None], [None, None], "new", 7),
+        ] {
+            let issues = |labels: [Option<&String>; 2]| {
+                let labels =
+                    labels.map(|label| label.map_or_else(Vec::new, |label| vec![label.as_str()]));
+                [titled(7, &labels[0], status), titled(8, &labels[1], "new")]
+            };
+            let mock = jira_that_answers(
+                vec![hits(&issues(searched))],
+                Step::status(500),
+                &issues(held),
+            )
+            .await;
+
+            let outcome = run(&mock, &rule, &event()).await.unwrap();
+
+            let context = format!("{name}, KAN-7 {status}");
+            let key = format!("KAN-{target}");
+            assert_eq!(outcome.jira_issue_key.as_deref(), Some(&*key), "{context}");
+            let writes = writes(&mock).await;
+            assert_eq!(
+                sent(&writes),
+                [("PUT".to_string(), path_of(&key))],
+                "{context}"
+            );
+            // The label ends up on one issue: it is added only where nobody has it.
+            let adds = writes[0].body_json().unwrap()["update"]["labels"]
+                .to_string()
+                .contains(&canonical);
+            assert_eq!(adds, held[1] != Some(&canonical), "{context}");
+        }
     }
 
     #[tokio::test]

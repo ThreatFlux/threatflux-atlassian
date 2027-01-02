@@ -420,13 +420,16 @@ label is still open, the delivery goes to that one instead. Setting `reconcile` 
 existing issues fails the config load.
 
 Before it writes, the Action reads the issue itself, because Jira's search can lag behind. If the issue no longer
-matches, or has lost the label it was found by, nothing is changed and the step fails.
+matches, or has lost the label it was found by, nothing is changed and the step fails. If several issues match, the
+reads also decide which one is the best match.
 
 A failed step can be run again. GitHub then sends the original event, which can be older than what Jira shows, so a
 rule that updates stores the time of the event in the issue property `threatflux.source-event`, in the same request as
-the fields, when it creates an issue and when it updates one. An older event then rewrites no fields. Each comment
-ends with a `tflux-delivery-` marker, and a run that finds its marker adds no second comment. The account needs the
-*Browse projects* and *Edit issues* permissions, *Add comments* to comment, and *Link issues* to link duplicates.
+the fields, when it creates an issue and when it updates one. An event of the same GitHub issue with an earlier time
+then rewrites no fields. An event of another GitHub issue that shares the Jira issue, which `identity: fields` allows,
+still does. Each comment ends with a `tflux-delivery-` marker, and a run that finds its marker adds no second comment.
+The account needs the *Browse projects* and *Edit issues* permissions, *Add comments* to comment, and *Link issues* to
+link duplicates.
 
 Two deliveries can still each create an issue: at the same moment without a `concurrency` group, or within the few
 seconds before Jira's search shows a new issue. When a rule that may write to existing issues later sees more than one
