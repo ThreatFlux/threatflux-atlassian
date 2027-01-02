@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The release workflow uses the section for a version as
 the notes of its GitHub Release.
 
-## [Unreleased]
+## [0.9.0] - 2027-01-02
 
 ### Added
 
