@@ -24,8 +24,8 @@
 //! A re-run sends the payload of the original event, so it can carry an older
 //! state of the GitHub issue than Jira already shows. So the event's
 //! `updated_at` is stored in an issue property, and an update from an older
-//! event is left out. An event on any other issue the rule matched counts too,
-//! under an older label as well: which of them a delivery goes to can change
+//! event is left out. An event on any other issue the search returned counts too,
+//! whatever labels it has now: which of them a delivery goes to can change
 //! between runs, for example when somebody reopens one. The property travels in
 //! the request that writes the fields, the create as well as the edit, so Jira
 //! cannot hold one without the other. An issue that two GitHub issues share
@@ -33,10 +33,10 @@
 //! other is not recognised there.
 //!
 //! Each comment ends with a marker derived from the GitHub event, and a delivery
-//! whose marker is already on any issue the rule matches adds none. That covers a
-//! re-run. It does not cover two runs of one delivery at the same moment, which
+//! whose marker is already on any issue the search returned adds none. That covers
+//! a re-run. It does not cover two runs of one delivery at the same moment, which
 //! both look before either has written, nor a marker on an issue that has been
-//! labelled a duplicate since, because the rule no longer matches that one.
+//! labelled a duplicate since, because the search no longer finds that one.
 //!
 //! # Duplicates
 //!
@@ -101,10 +101,12 @@ pub(crate) struct Reconciled {
     pub(crate) changed: bool,
 }
 
-/// The issue a delivery goes to, as Jira holds it now.
+/// An issue the search returned, as Jira holds it now.
 struct Target<'a> {
     candidate: &'a Candidate,
-    tier: LadderTier,
+    /// The rung it matches on now. `None` when the rule no longer claims it: no
+    /// delivery goes there, but what it says about past ones still holds.
+    tier: Option<LadderTier>,
     labels: Vec<String>,
     resolved: bool,
 }
@@ -114,8 +116,22 @@ impl Target<'_> {
     ///
     /// An open issue wins only over others on its own rung: a lower rung is a
     /// weaker claim, and another issue being closed does not make it stronger.
-    fn rank(&self) -> ((u8, usize), bool, i64) {
-        (self.tier.order(), self.resolved, self.id())
+    /// One that matches nothing comes last.
+    fn rank(&self) -> (bool, Option<(u8, usize)>, bool, i64) {
+        let order = self.tier.as_ref().map(LadderTier::order);
+        (order.is_none(), order, self.resolved, self.id())
+    }
+
+    /// Whether the issue still matches on the rung the search found it on, or on
+    /// a better one.
+    fn holds_its_rung(&self) -> bool {
+        self.tier
+            .as_ref()
+            .is_some_and(|tier| tier.order() <= self.candidate.tier.order())
+    }
+
+    fn is_canonical(&self) -> bool {
+        self.tier == Some(LadderTier::Canonical)
     }
 
     /// The numeric id. One that did not parse sorts last, as in the search.
@@ -156,12 +172,12 @@ pub(crate) async fn apply(
         return Ok(reconciled);
     }
 
-    // Every other match can hold a later event. Only a canonical one is a copy
+    // Every other issue can hold a later event. Only a canonical one is a copy
     // that may lose its label: an older label can name another GitHub issue.
     let mut peers = Vec::new();
     for peer in others
         .iter()
-        .filter(|other| rule.updates_existing() || other.tier == LadderTier::Canonical)
+        .filter(|other| rule.updates_existing() || other.is_canonical())
     {
         peers.push((
             peer,
@@ -209,11 +225,7 @@ pub(crate) async fn apply(
     if rewrites && ours.is_some() {
         source = ours;
     }
-    let copies = || {
-        peers
-            .iter()
-            .filter(|(peer, _)| peer.tier == LadderTier::Canonical)
-    };
+    let copies = || peers.iter().filter(|(peer, _)| peer.is_canonical());
     if copies().all(|(copy, _)| target.id() < copy.id()) {
         for (copy, stored) in copies() {
             let caught_up = stored
@@ -238,56 +250,44 @@ pub(crate) async fn apply(
     Ok(reconciled)
 }
 
-/// Every candidate the rule still claims, best first, as Jira holds them now.
+/// Every candidate as Jira holds it now, best first. The first is one the rule
+/// still claims.
 ///
 /// All of them are read, even when the first looks settled. The search may have
 /// ranked an issue too low that holds the canonical label by now, and that one
 /// decides both where the delivery goes and who keeps the label.
+///
+/// The ranking is what the search said. When the issue it put first lost the
+/// label it was ranked by, another issue may carry that label now, so the run
+/// fails instead of going on with what is left.
 async fn read_targets<'a>(
     client: &AtlassianClient,
     plan: &LookupPlan,
     candidates: &'a [Candidate],
 ) -> Result<Vec<Target<'a>>> {
     let mut targets = Vec::with_capacity(candidates.len());
-    for (position, candidate) in candidates.iter().enumerate() {
-        match read_target(client, plan, candidate).await? {
-            Some(target) => targets.push(target),
-            None if position == 0 => anyhow::bail!(
+    for candidate in candidates {
+        let issue = read_issue(client, &candidate.issue_key).await?;
+        let resolved = is_resolved(&issue);
+        let labels = issue.fields.labels.unwrap_or_default();
+        let target = Target {
+            candidate,
+            tier: plan.tier_of(&labels, issue.fields.summary.as_deref()),
+            labels,
+            resolved,
+        };
+        if targets.is_empty() && !target.holds_its_rung() {
+            anyhow::bail!(
                 "Jira's search returned {}, but the issue itself no longer carries what it was \
                  found by. Nothing was changed; run the delivery again once Jira's index has \
                  caught up",
                 preview(&candidate.issue_key)
-            ),
-            None => {}
+            );
         }
+        targets.push(target);
     }
     targets.sort_by_key(Target::rank);
     Ok(targets)
-}
-
-/// Reads `candidate`, or `None` when the rule no longer claims it, or claims it
-/// only on a lower rung than the search did.
-///
-/// The ranking is what the search said. An issue that lost the label it was
-/// ranked by must not keep that place on the strength of its summary, because
-/// another issue may carry the label now.
-async fn read_target<'a>(
-    client: &AtlassianClient,
-    plan: &LookupPlan,
-    candidate: &'a Candidate,
-) -> Result<Option<Target<'a>>> {
-    let issue = read_issue(client, &candidate.issue_key).await?;
-    let resolved = is_resolved(&issue);
-    let labels = issue.fields.labels.unwrap_or_default();
-    Ok(plan
-        .tier_of(&labels, issue.fields.summary.as_deref())
-        .filter(|tier| tier.order() <= candidate.tier.order())
-        .map(|tier| Target {
-            candidate,
-            tier,
-            labels,
-            resolved,
-        }))
 }
 
 async fn read_issue(client: &AtlassianClient, key: &str) -> Result<V3Issue> {
@@ -395,7 +395,7 @@ fn build_update(
 }
 
 /// Comments on `key` unless this delivery already commented there or on one of
-/// the `others` the rule matched. Returns whether it posted.
+/// the `others` the search returned. Returns whether it posted.
 async fn comment_once(
     client: &AtlassianClient,
     delivery: Delivery<'_>,
@@ -1412,6 +1412,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_an_issue_says_about_past_events_outlives_its_label() {
+        let (update, comment) = (
+            rule("    on_existing: update\n"),
+            rule("    on_existing: comment\n"),
+        );
+        let first = issue(7, &[&canonical()], "new");
+        let found = [first.clone(), issue(8, &[&canonical()], "new")];
+        let marker = delivery_marker(&event()).unwrap();
+        let noted =
+            json!([{"id": "1", "body": threatflux_atlassian_sdk::adf::text_to_adf(&marker)}]);
+
+        // The search still shows KAN-8 with the canonical label. It has an older
+        // one by now, or none the rule knows.
+        for label in [legacy(&update), "triaged".to_string()] {
+            let fresh = issue(8, &[&label], "new");
+            for rule in [&update, &comment] {
+                let mock = JiraMock::start().await;
+                mock.stub("POST", SEARCH, hits(&found)).await;
+                mock.stub("GET", &path_of("KAN-7"), Step::json(200, &first))
+                    .await;
+                mock.stub("GET", &path_of("KAN-8"), Step::json(200, &fresh))
+                    .await;
+                mock.stub(
+                    "GET",
+                    &property_of("KAN-8"),
+                    Step::json(
+                        200,
+                        &json!({
+                            "key": SOURCE_PROPERTY,
+                            "value": {
+                                "issueId": 2_147_000_001_u64,
+                                "updatedAt": "2026-05-04T12:41:08Z",
+                            },
+                        }),
+                    ),
+                )
+                .await;
+                for (key, comments) in [("KAN-7", &json!([])), ("KAN-8", &noted)] {
+                    let page = json!({"comments": comments, "startAt": 0, "total": 1});
+                    mock.stub("GET", &comments_of(key), Step::json(200, &page))
+                        .await;
+                }
+
+                let outcome = run(&mock, rule, &event()).await.unwrap();
+
+                let context = format!("{label} {}", rule.on_existing);
+                assert_eq!(
+                    outcome.jira_issue_key.as_deref(),
+                    Some("KAN-7"),
+                    "{context}"
+                );
+                assert!(!outcome.updated, "{context}");
+                assert!(writes(&mock).await.is_empty(), "{context}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn an_issue_on_an_older_label_neither_loses_it_nor_holds_up_the_copies() {
         let rule = rule("    on_existing: update\n");
         let mock = jira_with(&[
@@ -1594,7 +1652,7 @@ mod tests {
         .await;
         mock.stub("GET", &path_of("KAN-9"), Step::json(200, &copies[0]))
             .await;
-        for key in ["KAN-9", "KAN-10"] {
+        for key in ["KAN-9", "KAN-10", "KAN-11"] {
             mock.stub(
                 "GET",
                 &comments_of(key),

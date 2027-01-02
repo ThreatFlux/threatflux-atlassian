@@ -46,13 +46,13 @@ Jira's search index can lag behind a write:
 - A delivery goes to the lowest copy that is still open. If that is not the lowest of all, nothing is demoted, so two
   runs that disagree about a status cannot strip the label from both.
 - A comment marker is derived from the source event, not from the rendered text, which Jira may change. Every issue the
-  rule matches is searched for it, so a repeated delivery does not comment twice. Two deliveries at the same moment
+  search returned is checked for it, so a repeated delivery does not comment twice. Two deliveries at the same moment
   still can, and so can a repeat of one that is recorded only on an issue that has been labelled a duplicate since.
 - An issue property holds the time of the event that the fields were last written from, so that re-running an old
   delivery does not undo a newer one. It is part of the create or the edit that writes the fields, so Jira cannot hold
-  one without the other. With several matching issues, on the current label or an older one, the newest event on any of
-  them counts, and a copy that holds one is demoted only once the first issue shows the same event or a later one of the
-  same GitHub issue. Where two GitHub issues share one Jira issue, only the one that wrote last is remembered. The
+  one without the other. When the search returns several issues, the newest event on any of them counts, whatever labels
+  they have now, and a copy that holds one is demoted only once the first issue shows the same event or a later one of
+  the same GitHub issue. Where two GitHub issues share one Jira issue, only the one that wrote last is remembered. The
   lookup stays on the label: Jira indexes properties for search only when an app declares them.
 - An older label can name several GitHub issues. It claims nothing that carries another issue's canonical label. Two
   GitHub issues that adopt one Jira issue at the same moment can still both put their label on it.
