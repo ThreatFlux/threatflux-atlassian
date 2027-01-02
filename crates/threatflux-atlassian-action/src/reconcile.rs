@@ -43,11 +43,12 @@
 //! An open copy is preferred over a resolved one as the target of a delivery,
 //! because somebody closed the other. A copy with a higher id than one that is
 //! left alone never takes the label away from it, so two runs that disagree about
-//! the status cannot strip both.
+//! the status cannot strip both. A copy whose fields come from a newer event than
+//! the first issue's also keeps its label, until an update has reached the first.
 
 use crate::config::RuleConfig;
 use crate::github::GitHubIssueEvent;
-use crate::jira::{build_create_issue_request, source_property, truncate_chars};
+use crate::jira::{build_create_issue_request, source_property, truncate_chars, SourceEvent};
 use crate::output::preview;
 use crate::rules::dedupe::{duplicate_label, Candidate, LadderTier, LookupPlan};
 use crate::rules::RuleMatch;
@@ -148,7 +149,39 @@ pub(crate) async fn apply(
         return Ok(reconciled);
     }
 
-    let rewrites = rule.updates_existing() && !is_superseded(client, delivery.event, key).await?;
+    let mut copies = Vec::new();
+    for copy in others
+        .iter()
+        .filter(|other| other.tier == LadderTier::Canonical)
+    {
+        copies.push((
+            copy,
+            stored_source(client, &copy.candidate.issue_key).await?,
+        ));
+    }
+    let mut source = if rule.updates_existing() || !copies.is_empty() {
+        stored_source(client, key).await?
+    } else {
+        None
+    };
+
+    // A copy counts as well: writing an older state here while a copy holds the
+    // newer one would hide the newer one behind a duplicate label.
+    let ours = SourceEvent::of(delivery.event);
+    let superseded = ours.as_ref().is_some_and(|ours| {
+        copies
+            .iter()
+            .map(|(_, stored)| stored)
+            .chain([&source])
+            .flatten()
+            .any(|stored| stored.supersedes(ours))
+    });
+    if superseded && rule.updates_existing() {
+        tracing::warn!(
+            "Jira already shows a newer state of the GitHub issue, so this older delivery did not rewrite any fields"
+        );
+    }
+    let rewrites = rule.updates_existing() && !superseded;
     let update = build_update(delivery, plan, &target.labels, rewrites)?;
     if !update.is_empty() {
         client
@@ -164,12 +197,22 @@ pub(crate) async fn apply(
     }
 
     // Only the lowest id takes the label from others. See the module docs.
-    let copies: Vec<_> = others
-        .iter()
-        .filter(|other| other.tier == LadderTier::Canonical)
-        .collect();
-    if copies.iter().all(|copy| target.id() < copy.id()) {
-        for copy in copies {
+    if rewrites && ours.is_some() {
+        source = ours;
+    }
+    if copies.iter().all(|(copy, _)| target.id() < copy.id()) {
+        for (copy, stored) in &copies {
+            let is_ahead = stored.as_ref().is_some_and(|stored| {
+                source
+                    .as_ref()
+                    .is_none_or(|source| stored.supersedes(source))
+            });
+            if is_ahead {
+                tracing::info!(
+                    "A second Jira issue with the same identity label holds a newer state, so it keeps the label until an update reaches the first"
+                );
+                continue;
+            }
             match demote(client, rule, plan.canonical_label(), copy.candidate, key).await {
                 Ok(demoted) => reconciled.changed |= demoted,
                 Err(error) => tracing::warn!(
@@ -263,47 +306,14 @@ fn is_resolved(issue: &V3Issue) -> bool {
         == Some("done")
 }
 
-/// Whether the fields of `key` were last written from a newer event of the same
-/// GitHub issue.
-///
-/// An event without a usable time, and an issue that holds no event, are never
-/// superseded.
-async fn is_superseded(
-    client: &AtlassianClient,
-    event: &GitHubIssueEvent,
-    key: &str,
-) -> Result<bool> {
-    let Some(ours) = event.issue.updated_at.as_deref() else {
-        return Ok(false);
-    };
-    let Some(stored) = client
+/// The event the fields of `key` were last written from, if the issue says so.
+async fn stored_source(client: &AtlassianClient, key: &str) -> Result<Option<SourceEvent>> {
+    let property = client
         .v3()
         .get_property(key, &source_property()?)
         .await
-        .context("Could not read which event the Jira issue was last updated from")?
-    else {
-        return Ok(false);
-    };
-
-    let superseded = stored.value["issueId"] == json!(event.issue.id)
-        && stored.value["updatedAt"]
-            .as_str()
-            .is_some_and(|theirs| is_later(theirs, ours));
-    if superseded {
-        tracing::warn!(
-            "The Jira issue already shows a newer state of the GitHub issue, so this older delivery did not rewrite its fields"
-        );
-    }
-    Ok(superseded)
-}
-
-/// Whether `left` is a later instant than `right`.
-///
-/// GitHub writes every one of these as `YYYY-MM-DDThh:mm:ssZ`, which sorts as
-/// text. Anything else is not compared, so it never suppresses an update.
-fn is_later(left: &str, right: &str) -> bool {
-    let comparable = |value: &str| value.len() == 20 && value.is_ascii() && value.ends_with('Z');
-    comparable(left) && comparable(right) && left > right
+        .context("Could not read which event the Jira issue was last updated from")?;
+    Ok(property.and_then(|property| serde_json::from_value(property.value).ok()))
 }
 
 /// The one edit the target gets: the rule's fields, the identity label, or both.
@@ -503,7 +513,7 @@ async fn demote(
 
 #[cfg(test)]
 mod tests {
-    use super::{delivery_marker, is_later, MARKER_PREFIX};
+    use super::{delivery_marker, MARKER_PREFIX};
     use crate::config::{load_config_from_str, RuleConfig};
     use crate::github::{load_issue_event_from_str, GitHubIssueEvent};
     use crate::jira::SOURCE_PROPERTY;
@@ -734,12 +744,6 @@ mod tests {
                 );
             }
         }
-
-        assert!(is_later("2027-01-01T00:00:00Z", "2026-12-31T23:59:59Z"));
-        assert!(!is_later(
-            "2027-01-01T00:00:00+01:00",
-            "2026-12-31T23:59:59Z"
-        ));
     }
 
     #[tokio::test]
@@ -1254,6 +1258,65 @@ mod tests {
                     json!([{"add": duplicate_label(&canonical)}, {"remove": canonical}])
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_holds_a_newer_event_is_neither_overwritten_nor_hidden() {
+        // A create-only run and an updating one each created an issue, so only
+        // KAN-8 says which event it shows.
+        let held = [
+            issue(7, &[&canonical()], "new"),
+            issue(8, &[&canonical()], "new"),
+        ];
+        let (update, comment) = (
+            rule("    on_existing: update\n"),
+            rule("    on_existing: comment\n"),
+        );
+        let on = |method: &str, path: String| (method.to_string(), path);
+        let edited = |key: &str| on("PUT", path_of(key));
+        let noted = || on("POST", comments_of("KAN-7"));
+
+        for (name, rule, stored, expected) in [
+            ("older event", &update, "2026-05-04T12:41:08Z", vec![]),
+            (
+                "same event",
+                &update,
+                "2026-05-04T12:41:07Z",
+                vec![edited("KAN-7"), edited("KAN-8")],
+            ),
+            (
+                "newer event",
+                &update,
+                "2026-05-04T12:41:06Z",
+                vec![edited("KAN-7"), edited("KAN-8")],
+            ),
+            (
+                "a rule that writes no fields",
+                &comment,
+                "2026-05-04T12:41:06Z",
+                vec![noted()],
+            ),
+        ] {
+            let mock = jira_with(&held).await;
+            mock.stub(
+                "GET",
+                &property_of("KAN-8"),
+                Step::json(
+                    200,
+                    &json!({
+                        "key": SOURCE_PROPERTY,
+                        "value": {"issueId": 2_147_000_001_u64, "updatedAt": stored},
+                    }),
+                ),
+            )
+            .await;
+
+            let outcome = run(&mock, rule, &event()).await.unwrap();
+
+            assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-7"), "{name}");
+            assert_eq!(outcome.updated, !expected.is_empty(), "{name}");
+            assert_eq!(sent(&writes(&mock).await), expected, "{name}");
         }
     }
 

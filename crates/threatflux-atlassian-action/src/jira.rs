@@ -42,7 +42,7 @@ use crate::config::RuleConfig;
 use crate::github::GitHubIssueEvent;
 use crate::rules::{render_template, RuleMatch};
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use threatflux_atlassian_sdk::adf::{
     text_to_adf_bounded, AdfBlock, AdfDocument, AdfInline, AdfLimits, RichText, TRUNCATION_MARKER,
 };
@@ -296,10 +296,10 @@ pub fn build_create_issue_request_with_limits(
     // Only for a rule that updates issues, because nothing else reads it.
     if let Some(source) = rule
         .updates_existing()
-        .then(|| source_event(event))
+        .then(|| SourceEvent::of(event))
         .flatten()
     {
-        request = request.with_property(source_property()?, source);
+        request = request.with_property(source_property()?, serde_json::to_value(source)?);
     }
     Ok(request)
 }
@@ -312,15 +312,36 @@ pub(crate) fn source_property() -> Result<IssuePropertyKey> {
 }
 
 /// What that property holds: the GitHub issue and when the event changed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SourceEvent {
+    issue_id: u64,
+    updated_at: String,
+}
+
+impl SourceEvent {
+    /// `None` for an event without a time, because there is nothing to compare
+    /// later ones with.
+    pub(crate) fn of(event: &GitHubIssueEvent) -> Option<Self> {
+        event.issue.updated_at.as_ref().map(|updated_at| Self {
+            issue_id: event.issue.id,
+            updated_at: updated_at.clone(),
+        })
+    }
+
+    /// Whether this is a later event of the same GitHub issue than `other`.
+    pub(crate) fn supersedes(&self, other: &Self) -> bool {
+        self.issue_id == other.issue_id && is_later(&self.updated_at, &other.updated_at)
+    }
+}
+
+/// Whether `left` is a later instant than `right`.
 ///
-/// `None` for an event without a time, because there is nothing to compare later
-/// ones with.
-fn source_event(event: &GitHubIssueEvent) -> Option<Value> {
-    event
-        .issue
-        .updated_at
-        .as_deref()
-        .map(|updated_at| json!({"issueId": event.issue.id, "updatedAt": updated_at}))
+/// GitHub writes every one of these as `YYYY-MM-DDThh:mm:ssZ`, which sorts as
+/// text. Anything else is not compared, so it never suppresses an update.
+fn is_later(left: &str, right: &str) -> bool {
+    let comparable = |value: &str| value.len() == 20 && value.is_ascii() && value.ends_with('Z');
+    comparable(left) && comparable(right) && left > right
 }
 
 /// The summary a create or an update writes: `jira.summary` rendered and cut to
@@ -573,6 +594,20 @@ mod tests {
     /// The escape the SDK emits for a control character other than LF, CR and TAB.
     fn unicode_escape(ch: char) -> String {
         format!("\\u{:04x}", u32::from(ch))
+    }
+
+    #[test]
+    fn only_a_later_event_of_the_same_issue_supersedes() {
+        let source = |issue_id, updated_at: &str| super::SourceEvent {
+            issue_id,
+            updated_at: updated_at.to_string(),
+        };
+        let stored = source(1, "2026-12-31T23:59:59Z");
+        assert!(source(1, "2027-01-01T00:00:00Z").supersedes(&stored));
+        assert!(!stored.supersedes(&stored));
+        assert!(!source(2, "2027-01-01T00:00:00Z").supersedes(&stored));
+        // Not the form GitHub sends, so not comparable as text.
+        assert!(!source(1, "2027-01-01T00:00:00+01:00").supersedes(&stored));
     }
 
     #[test]
