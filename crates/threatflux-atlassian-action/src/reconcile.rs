@@ -24,19 +24,24 @@
 //! A re-run sends the payload of the original event, so it can carry an older
 //! state of the GitHub issue than Jira already shows. So the event's
 //! `updated_at` is stored in an issue property, and an update from an older
-//! event is left out. An event on any other issue the search returned counts too,
-//! whatever labels it has now: which of them a delivery goes to can change
-//! between runs, for example when somebody reopens one. The property travels in
-//! the request that writes the fields, the create as well as the edit, so Jira
-//! cannot hold one without the other. An issue that two GitHub issues share
-//! holds only the event of the one that wrote last, so an older event of the
-//! other is not recognised there.
+//! event is left out. An event on any other candidate counts too, whatever
+//! labels the fresh read shows on it: which of them a delivery goes to can
+//! change between runs, for example when somebody reopens one. The property
+//! travels in the request that writes the fields, the create as well as the
+//! edit, so Jira cannot hold one without the other. An issue that two GitHub
+//! issues share holds only the event of the one that wrote last, so an older
+//! event of the other is not recognised there.
 //!
-//! Each comment ends with a marker derived from the GitHub event, and a delivery
-//! whose marker is already on any issue the search returned adds none. That covers
-//! a re-run. It does not cover two runs of one delivery at the same moment, which
+//! Each comment ends with a marker derived from the GitHub event, and a
+//! delivery whose marker is already on any candidate adds none. That covers a
+//! re-run. It does not cover two runs of one delivery at the same moment, which
 //! both look before either has written, nor a marker on an issue that has been
-//! labelled a duplicate since, because the search no longer finds that one.
+//! labelled a duplicate since, because that one is no candidate any more.
+//!
+//! A candidate is a row whose labels or exact summary matched the rule in the
+//! search result. Jira's text search also returns rows that merely share words
+//! with the summary. Those are dropped before the reads, so what is stored on one
+//! of them is never seen.
 //!
 //! # Duplicates
 //!
@@ -101,7 +106,7 @@ pub(crate) struct Reconciled {
     pub(crate) changed: bool,
 }
 
-/// An issue the search returned, as Jira holds it now.
+/// A candidate, as Jira holds it now.
 struct Target<'a> {
     candidate: &'a Candidate,
     /// The rung it matches on now. `None` when the rule no longer claims it: no
@@ -172,7 +177,7 @@ pub(crate) async fn apply(
         return Ok(reconciled);
     }
 
-    // Every other issue can hold a later event. Only a canonical one is a copy
+    // Every other candidate can hold a later event. Only a canonical one is a copy
     // that may lose its label: an older label can name another GitHub issue.
     let mut peers = Vec::new();
     for peer in others
@@ -395,7 +400,7 @@ fn build_update(
 }
 
 /// Comments on `key` unless this delivery already commented there or on one of
-/// the `others` the search returned. Returns whether it posted.
+/// the other candidates. Returns whether it posted.
 async fn comment_once(
     client: &AtlassianClient,
     delivery: Delivery<'_>,

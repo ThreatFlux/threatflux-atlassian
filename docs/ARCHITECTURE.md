@@ -34,9 +34,10 @@ What the Action does to an issue that exists is in
 [usage guide](USAGE.md#updating-the-issue-that-exists) says what each setting changes. It follows these rules, because
 Jira's search index can lag behind a write:
 
-- The search only names candidates. Before anything is written, each of them is read, and the reads decide which one the
-  delivery goes to and which ones are duplicates. If the one the search put first no longer matches, or matches only on
-  a lower rung than the search said, the run fails and changes nothing.
+- The search only names candidates: the rows whose labels or exact summary match the rule. Rows that merely share words
+  with the summary are dropped unread. Before anything is written, each candidate is read, and the reads decide which
+  one the delivery goes to and which ones are duplicates. If the one the search put first no longer matches, or matches
+  only on a lower rung than the search said, the run fails and changes nothing.
 - One row is no proof that there is no duplicate. No run removes a canonical label unless it sees at least two issues
   that carry it.
 - If the search after an uncertain create does not return the new issue, the run reports that and changes nothing.
@@ -45,13 +46,14 @@ Jira's search index can lag behind a write:
   issue.
 - A delivery goes to the lowest copy that is still open. If that is not the lowest of all, nothing is demoted, so two
   runs that disagree about a status cannot strip the label from both.
-- A comment marker is derived from the source event, not from the rendered text, which Jira may change. Every issue the
-  search returned is checked for it, so a repeated delivery does not comment twice. Two deliveries at the same moment
-  still can, and so can a repeat of one that is recorded only on an issue that has been labelled a duplicate since.
+- A comment marker is derived from the source event, not from the rendered text, which Jira may change. Every candidate
+  is checked for it, even if its labels have changed since the search was indexed, so a repeated delivery does not
+  comment twice. Two deliveries at the same moment still can, and so can a repeat of one that is recorded only on an
+  issue that has been labelled a duplicate since.
 - An issue property holds the time of the event that the fields were last written from, so that re-running an old
   delivery does not undo a newer one. It is part of the create or the edit that writes the fields, so Jira cannot hold
-  one without the other. When the search returns several issues, the newest event on any of them counts, whatever labels
-  they have now, and a copy that holds one is demoted only once the first issue shows the same event or a later one of
+  one without the other. With several candidates, the newest event on any of them counts, even if its labels have
+  changed since, and a copy that holds one is demoted only once the first issue shows the same event or a later one of
   the same GitHub issue. Where two GitHub issues share one Jira issue, only the one that wrote last is remembered. The
   lookup stays on the label: Jira indexes properties for search only when an app declares them.
 - An older label can name several GitHub issues. It claims nothing that carries another issue's canonical label. Two
