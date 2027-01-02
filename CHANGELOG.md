@@ -22,6 +22,7 @@ the notes of its GitHub Release.
 - GitHub Action: an `updated` output, `true` when the step changed a Jira issue that already existed.
 - SDK: `with_property` on `V3CreateIssueRequest` and `V3UpdateIssueRequest` sets issue properties in the same request as
   the fields.
+- SDK: `V3CommentPage::comments_returned` tells a page without comments from an answer that left the list out.
 
 ## [0.8.1] - 2026-12-31
 

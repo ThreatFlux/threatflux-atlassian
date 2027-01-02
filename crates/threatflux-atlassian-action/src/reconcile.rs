@@ -440,7 +440,7 @@ async fn comment_once(
 /// Whether a comment on `key` carries `marker`, newest first.
 ///
 /// "No" needs an answer that shows what the comments say, so one that leaves out
-/// a body or the count is an error. A count higher than what Jira serves is not:
+/// the list, a body or the count is an error. A count higher than what Jira serves is not:
 /// it can include comments this account may not see, and those are not its own.
 async fn has_marker(client: &AtlassianClient, key: &str, marker: &str) -> Result<bool> {
     let mut options = V3GetCommentsOptions::new()
@@ -451,8 +451,9 @@ async fn has_marker(client: &AtlassianClient, key: &str, marker: &str) -> Result
             client.v3().get_comments(key, &options).await.context(
                 "Could not read the comments of the existing Jira issue, so none was added",
             )?;
-        let complete =
-            page.total.is_some() && page.comments.iter().all(|comment| comment.body.is_some());
+        let complete = page.comments_returned()
+            && page.total.is_some()
+            && page.comments.iter().all(|comment| comment.body.is_some());
         for comment in &page.comments {
             // The marker is plain ASCII with nothing JSON escapes, so it reads
             // the same inside the serialized body whatever node holds it.
@@ -1445,29 +1446,51 @@ mod tests {
             rule("    on_existing: comment\n"),
         );
         let found = [issue(7, &[&canonical()], "new")];
-        for (rule, route, answer) in [
+        let other = json!({"id": "2", "body": "somebody else's"});
+        for (rule, route, answers) in [
             (
                 &update,
                 property_of("KAN-7"),
-                json!({"key": SOURCE_PROPERTY}),
+                vec![json!({"key": SOURCE_PROPERTY})],
             ),
             (
                 &comment,
                 comments_of("KAN-7"),
-                json!({"comments": [{"id": "1"}], "startAt": 0, "total": 1}),
+                vec![json!({"comments": [{"id": "1"}], "startAt": 0, "total": 1})],
             ),
-            (&comment, comments_of("KAN-7"), json!({})),
+            (
+                &comment,
+                comments_of("KAN-7"),
+                vec![json!({"comments": []})],
+            ),
+            // The comment of this delivery would be on the page without a list.
+            (
+                &comment,
+                comments_of("KAN-7"),
+                vec![
+                    json!({"comments": [other], "startAt": 0, "total": 2}),
+                    json!({"startAt": 1, "total": 2}),
+                ],
+            ),
         ] {
             let mock = JiraMock::start().await;
             mock.stub("POST", SEARCH, hits(&found)).await;
             mock.stub("GET", &path_of("KAN-7"), Step::json(200, &found[0]))
                 .await;
-            mock.stub("GET", &route, Step::json(200, &answer)).await;
+            let steps = answers.iter().map(|answer| Step::json(200, answer));
+            mock.script("GET", &route, steps.collect()).await;
+            mock.stub("PUT", &path_of("KAN-7"), Step::status(204)).await;
+            mock.stub(
+                "POST",
+                &comments_of("KAN-7"),
+                Step::json(201, &json!({"id": "3"})),
+            )
+            .await;
 
             let error = run(&mock, rule, &event()).await.unwrap_err();
 
             assert!(format!("{error:#}").starts_with("Jira "), "{error:#}");
-            assert!(writes(&mock).await.is_empty(), "{answer}");
+            assert!(writes(&mock).await.is_empty(), "{answers:?}");
         }
 
         // A count that includes comments this account cannot see is no reason.
