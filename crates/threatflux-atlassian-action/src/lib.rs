@@ -3,12 +3,15 @@ pub mod env;
 pub mod github;
 pub mod jira;
 pub mod output;
+pub mod reconcile;
 pub mod rules;
 
 use crate::env::{resolve_env_alias, ActionEnv};
 use crate::jira::CreateOutcome;
 use crate::output::{preview_path, OutputError, OutputWriter};
-use crate::rules::dedupe::{build_lookup_plan, rank_candidates, LadderTier, LookupOptions};
+use crate::rules::dedupe::{
+    build_lookup_plan, rank_candidates, Candidate, LadderTier, LookupOptions, LookupPlan,
+};
 use anyhow::Result;
 use std::fs;
 use std::fs::OpenOptions;
@@ -28,6 +31,8 @@ pub struct ActionOutcome {
     pub created: bool,
     pub jira_issue_key: Option<String>,
     pub deduped: bool,
+    /// Whether a Jira issue that already existed was changed.
+    pub updated: bool,
     pub severity: Option<String>,
 }
 
@@ -42,6 +47,15 @@ struct TestJiraHook {
     /// that runs them.
     search_result: std::result::Result<Vec<SearchIssue>, String>,
     create_result: std::result::Result<String, String>,
+}
+
+/// Stands in for [`reconcile::apply`] where a test is about something else.
+#[cfg(test)]
+fn stub_reconciled(candidates: &[Candidate]) -> reconcile::Reconciled {
+    reconcile::Reconciled {
+        issue_key: candidates[0].issue_key.clone(),
+        changed: true,
+    }
 }
 
 #[cfg(test)]
@@ -148,24 +162,28 @@ const fn tier_name(tier: &LadderTier) -> &'static str {
     }
 }
 
-async fn finalize_action<SearchFn, SearchFut, CreateFn, CreateFut>(
+async fn finalize_action<SearchFn, SearchFut, CreateFn, CreateFut, ReconcileFn, ReconcileFut>(
     rule: &config::RuleConfig,
     event: &github::GitHubIssueEvent,
     rule_match: &rules::RuleMatch,
     search_fn: SearchFn,
     create_fn: CreateFn,
+    reconcile_fn: ReconcileFn,
 ) -> Result<ActionOutcome>
 where
     SearchFn: FnOnce(SearchRequest) -> SearchFut,
     SearchFut: Future<Output = Result<Vec<SearchIssue>>>,
     CreateFn: FnOnce(threatflux_atlassian_sdk::v3::V3CreateIssueRequest) -> CreateFut,
     CreateFut: Future<Output = Result<CreateOutcome>>,
+    ReconcileFn: FnOnce(LookupPlan, Vec<Candidate>) -> ReconcileFut,
+    ReconcileFut: Future<Output = Result<reconcile::Reconciled>>,
 {
     let mut outcome = ActionOutcome {
         matched_rule_id: Some(rule_match.rule_id.clone()),
         created: false,
         jira_issue_key: None,
         deduped: false,
+        updated: false,
         severity: Some(rule_match.severity.clone()),
     };
 
@@ -186,7 +204,8 @@ where
     // function returns `Result` and its caller writes the step outputs after
     // it, so an abort here would leave the step with no outputs at all.
     //
-    let plan = build_lookup_plan(rule, event, &LookupOptions::from_rule(rule)?)?;
+    let options = LookupOptions::for_delivery(rule, event, rule_match)?;
+    let plan = build_lookup_plan(rule, event, &options)?;
     let rows = search_fn(plan.search_request()).await?;
     let candidates = rank_candidates(&plan, &rows);
 
@@ -201,6 +220,11 @@ where
         );
         outcome.deduped = true;
         outcome.jira_issue_key = Some(winner.issue_key.clone());
+        if rule.writes_to_existing() {
+            let reconciled = reconcile_fn(plan, candidates).await?;
+            outcome.updated = reconciled.changed;
+            outcome.jira_issue_key = Some(reconciled.issue_key);
+        }
         return Ok(outcome);
     }
 
@@ -230,6 +254,7 @@ async fn execute_rule(
         created: false,
         jira_issue_key: None,
         deduped: false,
+        updated: false,
         severity: Some(rule_match.severity.clone()),
     };
 
@@ -251,12 +276,22 @@ async fn execute_rule(
                     .map(CreateOutcome::Created)
                     .map_err(anyhow::Error::msg)
             },
+            |_plan, candidates| async move { Ok(stub_reconciled(&candidates)) },
         )
         .await;
     }
 
-    let client = build_client_from_env()?;
-    let client_ref = &client;
+    run_rule(&build_client_from_env()?, rule, event, rule_match).await
+}
+
+/// Looks the delivery up in Jira, then creates its issue or acts on the one it
+/// already has.
+async fn run_rule(
+    client: &AtlassianClient,
+    rule: &config::RuleConfig,
+    event: &github::GitHubIssueEvent,
+    rule_match: &rules::RuleMatch,
+) -> Result<ActionOutcome> {
     finalize_action(
         rule,
         event,
@@ -276,8 +311,16 @@ async fn execute_rule(
         // truncating at a cap, so a partial answer can never be mistaken for an
         // absent one. The ladder is one query, so the normal case is still the
         // single round trip it was.
-        |request| async move { Ok(client_ref.search_cursor(&request).try_collect().await?) },
-        |request| jira::create_or_reconcile(client_ref, rule, &rule_match.dedupe_label, request),
+        |request| async move { Ok(client.search_cursor(&request).try_collect().await?) },
+        |request| jira::create_or_reconcile(client, rule, &rule_match.dedupe_label, request),
+        |plan, candidates| async move {
+            let delivery = reconcile::Delivery {
+                rule,
+                event,
+                rule_match,
+            };
+            reconcile::apply(client, delivery, &plan, &candidates).await
+        },
     )
     .await
 }
@@ -316,7 +359,7 @@ fn write_outputs(outcome: &ActionOutcome) -> Result<()> {
     write_outcome(&mut OutputWriter::new(handle), outcome)
 }
 
-/// Writes the five step outputs, skipping any one value the encoder refuses.
+/// Writes the six step outputs, skipping any one value the encoder refuses.
 ///
 /// This runs after the Jira create or dedupe, which is irreversible and whose
 /// issue key is already known: the create is one round trip and the key comes
@@ -344,6 +387,7 @@ fn write_outcome<W: Write>(writer: &mut OutputWriter<W>, outcome: &ActionOutcome
         writer.write_optional("jira-issue-key", outcome.jira_issue_key.as_deref()),
     )?;
     skip_if_unencodable(writer.write_bool("deduped", outcome.deduped))?;
+    skip_if_unencodable(writer.write_bool("updated", outcome.updated))?;
     skip_if_unencodable(writer.write_severity("severity", outcome.severity.as_deref()))?;
     Ok(())
 }
@@ -1035,6 +1079,7 @@ mod tests {
                 |request| {
                     crate::jira::create_or_reconcile(client, &rule, &matched.dedupe_label, request)
                 },
+                |_plan, candidates| async move { Ok(crate::stub_reconciled(&candidates)) },
             )
             .await;
             if matching_row {
@@ -1186,6 +1231,76 @@ mod tests {
         assert_eq!(output["jira-issue-key"], "KAN-42");
     }
 
+    #[tokio::test]
+    #[serial]
+    async fn run_from_env_updates_the_issue_that_exists_and_reports_it() {
+        // The whole path: the config key, the lookup, the read, the edit and the
+        // step output a workflow branches on.
+        let issue = json!({
+            "id": "10042",
+            "key": "KAN-42",
+            "fields": {
+                "summary": "an older summary",
+                "labels": [standard_canonical_label()],
+                "status": {"name": "To Do", "statusCategory": {"key": "new"}},
+            },
+        });
+        let mock = JiraMock::start().await;
+        mock.stub(
+            "POST",
+            SEARCH_ENDPOINT,
+            Step::json(200, &json!({"issues": [issue], "isLast": true})),
+        )
+        .await;
+        mock.stub("GET", "/rest/api/3/issue/KAN-42", Step::json(200, &issue))
+            .await;
+        mock.stub("PUT", "/rest/api/3/issue/KAN-42", Step::status(204))
+            .await;
+        mock.stub(
+            "PUT",
+            "/rest/api/3/issue/KAN-42/properties/threatflux.source-event",
+            Step::status(201),
+        )
+        .await;
+
+        let temp_root = unique_temp_dir("threatflux-atlassian-action");
+        fs::create_dir_all(&temp_root).expect("temp dir should be created");
+        let config_path = temp_root.join("jira-automation.yml");
+        let event_path = temp_root.join("event.json");
+        let output_path = temp_root.join("github-output.txt");
+        fs::write(
+            &config_path,
+            format!(
+                "{}\n    on_existing: update\n",
+                fixtures::action_config("dependabot-high")
+            ),
+        )
+        .expect("config should be written");
+        write_matching_event(&event_path, "Severity: high\nPackage: foo");
+        clear_test_jira_hook();
+
+        let mut guard = EnvGuard::new();
+        set_runner_inputs(&mut guard, &config_path, &event_path, &output_path, "false");
+        guard
+            .set("JIRA_BASE_URL", mock.uri())
+            .set("JIRA_EMAIL", "action@example.com")
+            .set("JIRA_API_TOKEN", "test-token");
+        set_test_host_policy(HostPolicy::Loopback);
+        let outcome = run_from_env().await;
+        clear_test_host_policy();
+        let outcome = outcome.expect("the update should succeed");
+        let output = output_map(&output_path);
+
+        assert!(outcome.updated);
+        assert_eq!(output["updated"], "true");
+        assert_eq!(output["deduped"], "true");
+        assert_eq!(output["created"], "false");
+        assert_eq!(output["jira-issue-key"], "KAN-42");
+        mock.assert_call_count("PUT", "/rest/api/3/issue/KAN-42", 1)
+            .await;
+        mock.assert_call_count("POST", CREATE_ENDPOINT, 0).await;
+    }
+
     /// A consumer config whose severity capture is deliberately unconstrained.
     ///
     /// `(?s)` makes `.` match a newline, so capture group 1 is whatever the
@@ -1242,7 +1357,7 @@ rules:
 
         assert!(outcome.created);
         assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-88"));
-        assert_eq!(output.len(), 5);
+        assert_eq!(output.len(), 6);
         assert_eq!(output["jira-issue-key"], "KAN-88");
         assert_eq!(output["created"], "true");
         assert_eq!(output["severity"], "high - see ghsa-1234");
@@ -1314,7 +1429,7 @@ rules:
             Some("high"),
             "the returned severity has to agree with the token Jira was given"
         );
-        assert_eq!(output.len(), 5);
+        assert_eq!(output.len(), 6);
         assert_eq!(output["jira-issue-key"], "KAN-77");
         assert_eq!(output["created"], "true");
         assert_eq!(
@@ -1466,6 +1581,7 @@ rules:
                 created.set(true);
                 async { Ok(crate::jira::CreateOutcome::Created("KAN-1".to_string())) }
             },
+            |_plan, candidates| async move { Ok(crate::stub_reconciled(&candidates)) },
         )
         .await
         .expect_err("a query that cannot be built must be reported, not panicked");
@@ -1514,9 +1630,15 @@ rules:
                     ))
                 }
             },
+            |_plan, candidates| async move { Ok(crate::stub_reconciled(&candidates)) },
         )
         .await
         .expect("the reconciliation should succeed");
+        assert_eq!(
+            outcome.updated,
+            outcome.deduped && rule.writes_to_existing(),
+            "an existing issue is changed exactly when the rule allows it"
+        );
 
         (outcome, created.load(Ordering::SeqCst))
     }
@@ -1639,7 +1761,7 @@ rules:
         // The decision is `rank_candidates`', not "the query returned
         // something". Answered unconditionally rather than through
         // `reconcile_against`, because a `labels IN` query cannot itself produce
-        // an unclaimed row -- the summary fallback is what will, in M4 -- and a
+        // an unclaimed row -- only the summary fallback's text match can -- and a
         // fake that filtered the row out first would assert nothing about the
         // path under test. Attaching to a row the ladder does not claim would be
         // attaching to the wrong Jira issue, silently and permanently.
@@ -1774,6 +1896,7 @@ rules:
                 created: true,
                 jira_issue_key: Some("KAN-9".to_string()),
                 deduped: false,
+                updated: false,
                 severity: Some("high".to_string()),
             })
         });
@@ -1808,6 +1931,7 @@ rules:
             created: true,
             jira_issue_key: Some("KAN-9".to_string()),
             deduped: false,
+            updated: false,
             severity: Some("critical".to_string()),
         };
 
@@ -1848,7 +1972,7 @@ rules:
     }
 
     #[test]
-    fn write_outcome_emits_exactly_the_five_declared_outputs() {
+    fn write_outcome_emits_exactly_the_six_declared_outputs() {
         let output = outcome_output(&ActionOutcome::default()).expect("defaults should be written");
 
         assert_eq!(
@@ -1858,7 +1982,8 @@ rules:
                 "deduped",
                 "jira-issue-key",
                 "matched-rule-id",
-                "severity"
+                "severity",
+                "updated"
             ]
         );
     }
@@ -1874,12 +1999,13 @@ rules:
             created: false,
             jira_issue_key: None,
             deduped: false,
+            updated: false,
             severity: Some("high".to_string()),
         };
 
         let output = outcome_output(&outcome).expect("a hostile rule id must still be written");
 
-        assert_eq!(output.len(), 5);
+        assert_eq!(output.len(), 6);
         assert_eq!(output["created"], "false");
         assert_eq!(output["deduped"], "false");
         assert_eq!(output["jira-issue-key"], "");
@@ -1903,7 +2029,7 @@ rules:
         let output =
             outcome_output(&outcome).expect("a hostile severity must still be written safely");
 
-        assert_eq!(output.len(), 5);
+        assert_eq!(output.len(), 6);
         assert_eq!(output["created"], "false");
         assert_eq!(output["jira-issue-key"], "");
         assert_eq!(
@@ -1924,6 +2050,7 @@ rules:
             created: true,
             jira_issue_key: Some("KAN-9".to_string()),
             deduped: false,
+            updated: false,
             severity: Some("high\rcreated=true".to_string()),
         };
 
@@ -1938,7 +2065,7 @@ rules:
             !output.contains_key("severity"),
             "the value the encoder refused must not reach the file"
         );
-        assert_eq!(output.len(), 4);
+        assert_eq!(output.len(), 5);
     }
 
     #[test]
@@ -1951,13 +2078,14 @@ rules:
             created: true,
             jira_issue_key: Some("KAN-9".to_string()),
             deduped: true,
+            updated: false,
             severity: Some("high".to_string()),
         };
 
         let output =
             outcome_output(&outcome).expect("a refused first output must not stop the rest");
 
-        assert_eq!(output.len(), 4);
+        assert_eq!(output.len(), 5);
         assert!(!output.contains_key("matched-rule-id"));
         assert_eq!(output["created"], "true");
         assert_eq!(output["jira-issue-key"], "KAN-9");

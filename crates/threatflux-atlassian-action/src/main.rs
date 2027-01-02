@@ -54,7 +54,7 @@ use threatflux_atlassian_action::rules::dedupe::{
     build_lookup_plan, rule_label_prefix, validate_label, LabelDigest, LadderTier, LegacyLabelSpec,
     LookupOptions, PreimagePrefix,
 };
-use threatflux_atlassian_action::rules::evaluate_rule;
+use threatflux_atlassian_action::rules::{evaluate_rule, RuleMatch};
 
 /// The one subcommand this binary answers to.
 const DEDUPE_LABEL: &str = "dedupe-label";
@@ -244,9 +244,22 @@ struct DedupeLabelArgs {
 impl DedupeLabelArgs {
     /// The lookup options for one rule, with every `--legacy` rung bound to that
     /// rule's own label prefix.
-    fn lookup_options(&self, rule: &RuleConfig) -> Result<LookupOptions> {
+    ///
+    /// `rule_match` is what a summary is rendered from, so the fallback that
+    /// `migration.summary_fallback` declares is armed only for a rule that
+    /// matches, as it is in a run. `--summary-fallback` wins over it.
+    fn lookup_options(
+        &self,
+        rule: &RuleConfig,
+        event: &GitHubIssueEvent,
+        rule_match: Option<&RuleMatch>,
+    ) -> Result<LookupOptions> {
         let rule_prefix = rule_label_prefix(rule);
-        let options = LookupOptions::from_rule(rule)?.with_legacy_labels(
+        let declared = match rule_match {
+            Some(rule_match) => LookupOptions::for_delivery(rule, event, rule_match)?,
+            None => LookupOptions::from_rule(rule)?,
+        };
+        let options = declared.with_legacy_labels(
             self.legacy
                 .iter()
                 .map(|request| request.materialize(rule_prefix)),
@@ -729,7 +742,9 @@ fn render_rule(
     arguments: &DedupeLabelArgs,
 ) -> Result<()> {
     let prefix = rule_label_prefix(rule);
-    let options = arguments.lookup_options(rule)?;
+    let evaluation = evaluate_rule(rule, event);
+    let rule_match = evaluation.as_ref().ok().and_then(Option::as_ref);
+    let options = arguments.lookup_options(rule, event, rule_match)?;
     let plan = build_lookup_plan(rule, event, &options)?;
 
     // The auto-registered rung is rebuilt here for its *description* only. The
@@ -757,7 +772,6 @@ fn render_rule(
         one_line(prefix, MAX_INCIDENTAL_CHARS)
     )?;
 
-    let evaluation = evaluate_rule(rule, event);
     match &evaluation {
         Ok(Some(rule_match)) => writeln!(
             report,
@@ -868,8 +882,13 @@ fn render_rule(
             "\n  summary fallback  armed on {}\n\
              \x20   A `summary ~` match is a Lucene text match, so the query returns issues that\n\
              \x20   merely share words. A row with no ladder label is kept only when its summary\n\
-             \x20   is byte-equal to the text above.",
+             \x20   is byte-equal to the text above and no other issue's dedupe label is on it.",
             quoted(&one_line(summary, MAX_LABEL_LINE_CHARS))
+        )?,
+        None if rule.migration.summary_fallback => writeln!(
+            report,
+            "\n  summary fallback  declared by the config, but this delivery does not match the\n\
+             \x20   rule, so there is no summary to look for."
         )?,
         None => writeln!(
             report,
@@ -1339,8 +1358,12 @@ mod tests {
         let config = shipped_config();
         let delivery = event("issues-opened-dependabot");
         let rule = &config.rules[0];
-        let plan = build_lookup_plan(rule, &delivery, &args.lookup_options(rule).unwrap())
-            .expect("plan should build");
+        let plan = build_lookup_plan(
+            rule,
+            &delivery,
+            &args.lookup_options(rule, &delivery, None).unwrap(),
+        )
+        .expect("plan should build");
 
         let report = report_for(&args);
 
@@ -1403,8 +1426,12 @@ mod tests {
         let config = shipped_config();
         let delivery = event("issues-opened-dependabot");
         let rule = &config.rules[0];
-        let plan = build_lookup_plan(rule, &delivery, &args.lookup_options(rule).unwrap())
-            .expect("plan should build");
+        let plan = build_lookup_plan(
+            rule,
+            &delivery,
+            &args.lookup_options(rule, &delivery, None).unwrap(),
+        )
+        .expect("plan should build");
 
         let report = report_for(&args);
 
@@ -1440,10 +1467,14 @@ mod tests {
         let config = shipped_config();
         let delivery = event("issues-opened-dependabot");
         let rule = &config.rules[0];
-        let query = build_lookup_plan(rule, &delivery, &base_args().lookup_options(rule).unwrap())
-            .expect("plan should build")
-            .jql()
-            .to_owned();
+        let query = build_lookup_plan(
+            rule,
+            &delivery,
+            &base_args().lookup_options(rule, &delivery, None).unwrap(),
+        )
+        .expect("plan should build")
+        .jql()
+        .to_owned();
         for line in report.lines().filter(|line| line.trim() != query) {
             assert!(
                 line.chars().count() <= 100,
@@ -1536,6 +1567,34 @@ mod tests {
         assert!(
             report.contains("jira-automation-gh-598178766-2") || report.contains("-gh-598178766-2")
         );
+    }
+
+    #[test]
+    fn a_fallback_the_config_declares_is_in_the_query_the_report_prints() {
+        let config = load_config_from_str(&format!(
+            "{}\n    migration:\n      summary_fallback: true\n",
+            fixtures::action_config("dependabot-high")
+        ))
+        .expect("the config should load");
+        let report = |delivery: &GitHubIssueEvent| {
+            render_report(&config, delivery, &base_args()).expect("the report should render")
+        };
+
+        let matching = report(&event("issues-opened-dependabot"));
+        assert!(matching.contains(
+            "summary fallback  armed on \"[Dependabot][High] Bump openssl from 1.0 to 1.1\""
+        ));
+        assert!(matching.contains("OR summary ~"), "{matching}");
+
+        // Without a match there is no severity, and so no summary to look for.
+        let mut other = event("issues-opened-dependabot");
+        other.issue.body = None;
+        let unmatched = report(&other);
+        assert!(
+            unmatched.contains("summary fallback  declared by the config"),
+            "{unmatched}"
+        );
+        assert!(!unmatched.contains("OR summary ~"));
     }
 
     #[test]

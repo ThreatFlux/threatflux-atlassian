@@ -38,6 +38,31 @@ pub struct RuleConfig {
     pub update: UpdateConfig,
 }
 
+impl RuleConfig {
+    /// Whether `on_existing` rewrites the fields of an issue that exists.
+    pub fn updates_existing(&self) -> bool {
+        matches!(self.on_existing.as_str(), "update" | "update_and_comment")
+    }
+
+    /// Whether `on_existing` comments on an issue that exists.
+    pub fn comments_on_existing(&self) -> bool {
+        matches!(self.on_existing.as_str(), "comment" | "update_and_comment")
+    }
+
+    /// Whether the rule may change an issue that exists at all.
+    ///
+    /// `false` for a rule that names none of these keys: it finds the issue,
+    /// reports it and writes nothing.
+    pub fn writes_to_existing(&self) -> bool {
+        self.updates_existing() || self.comments_on_existing() || self.migration.adopt
+    }
+
+    /// Whether those writes also reach an issue that is already resolved.
+    pub fn reconciles_resolved_issues(&self) -> bool {
+        self.update.when_resolved == WHEN_RESOLVED_RECONCILE
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WhenConfig {
     pub event: String,
@@ -109,8 +134,10 @@ pub struct DedupeConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MigrationConfig {
-    /// Whether to write the canonical label onto an issue found on a legacy rung.
+    /// Whether to move an issue found on a legacy rung, or by its summary, onto
+    /// the canonical label.
     ///
+    /// The canonical label is added and the legacy ones are removed in one edit.
     /// Without adoption the legacy rungs are permanent: every future delivery
     /// keeps finding the issue through the old label and the ladder never
     /// retires. Adoption is a write to the *identity* of an issue rather than
@@ -209,12 +236,10 @@ pub struct UpdateConfig {
     /// What to do when the issue the delivery reconciles to is resolved.
     ///
     /// One of [`SUPPORTED_WHEN_RESOLVED`], defaulting to
-    /// [`DEFAULT_WHEN_RESOLVED`]. The default is today's behaviour, and today's
-    /// behaviour is the problem: a Jira issue closed months ago still carries
-    /// its dedupe label, so it still matches, so it silences the delivery
-    /// forever. `reconcile` is the opt-in that will stop it being silent -- and
-    /// is refused until it does, because nothing reads this key yet and the two
-    /// values are byte-identical in this release. See [`MILESTONE_GATED_KEYS`].
+    /// [`DEFAULT_WHEN_RESOLVED`]. A Jira issue closed months ago still carries
+    /// its dedupe label, so it still matches. Under `skip` such a delivery is
+    /// reported as deduped and nothing is written; `reconcile` is the opt-in that
+    /// records it on the closed issue.
     #[serde(default = "default_when_resolved")]
     pub when_resolved: String,
 }
@@ -244,14 +269,9 @@ fn default_description_format() -> String {
     SUPPORTED_DESCRIPTION_FORMAT.to_string()
 }
 
-// The reconciliation surface below is *schema*. Nothing in this release reads
-// these values yet -- the planner that consumes them is the reconciliation
-// engine -- and they are landed ahead of it deliberately, so that the engine
-// has a settled type to read and a consumer can write and validate a
-// configuration before the behaviour arrives. Every default reproduces the
-// behaviour of the release before this one, with one stated exception
-// ([`DedupeConfig::identity`]), so an existing configuration that names none of
-// these keys is unaffected by all of them.
+// What a rule does with an issue that already exists. `crate::reconcile` acts on
+// it. Every default writes nothing, so a configuration that names none of these
+// keys only ever creates.
 //
 // Each list is compared against the schema table in `docs/USAGE.md` by
 // `scripts/check_docs.py`, in both directions: a value added here and not
@@ -270,9 +290,9 @@ pub const DEFAULT_ON_EXISTING: &str = "noop";
 
 /// Values [`UpdateConfig::when_resolved`] admits.
 ///
-/// `skip` stops at a resolved match, which is what `0.4.x` does. `reconcile`
-/// applies [`RuleConfig::on_existing`] to it anyway, so the delivery is
-/// recorded on the closed issue instead of vanishing.
+/// `skip` writes nothing to a resolved match. `reconcile` applies
+/// [`RuleConfig::on_existing`] and [`MigrationConfig::adopt`] to it anyway, so the
+/// delivery is recorded on the closed issue instead of vanishing.
 ///
 /// There is deliberately no value that creates a second issue. Under the
 /// canonical identity both issues would carry the same label, the ladder would
@@ -282,6 +302,9 @@ pub const SUPPORTED_WHEN_RESOLVED: &[&str] = &["skip", "reconcile"];
 
 /// The [`UpdateConfig::when_resolved`] a rule that omits the key gets.
 pub const DEFAULT_WHEN_RESOLVED: &str = "skip";
+
+/// The [`UpdateConfig::when_resolved`] that writes to resolved issues too.
+const WHEN_RESOLVED_RECONCILE: &str = "reconcile";
 
 /// Values [`DedupeConfig::identity`] admits.
 ///
@@ -306,44 +329,6 @@ pub const DEDUPE_IDENTITY_REPO_ISSUE: &str = "repo_issue";
 /// The [`DedupeConfig::identity`] naming
 /// [`v0_label`](crate::rules::dedupe::v0_label) -- the `0.4.x` content grouping.
 pub const DEDUPE_IDENTITY_FIELDS: &str = "fields";
-
-/// The milestone the reconciliation engine arrives in.
-///
-/// Named in the error every [`MILESTONE_GATED_KEYS`] entry produces, so a
-/// consumer who set one learns *when* it starts working rather than only that it
-/// does not today.
-pub const RECONCILIATION_MILESTONE: &str = "M4";
-
-/// Keys this release parses and validates but refuses to run with.
-///
-/// The rest of the reconciliation surface above is a settled type landed ahead
-/// of the engine that reads it, and every default reproduces the previous
-/// release, so a configuration that names none of these keys is unaffected. The
-/// keys here are the ones where "landed ahead of the engine" and "documented as
-/// working" would part company: nothing reads them, so a rule that sets one gets
-/// a config which loads cleanly, validates cleanly, and changes nothing.
-///
-/// They are refused rather than accepted-and-ignored because the two failures
-/// are not equally bad. A consumer who is told `on_existing: comment` is not
-/// implemented yet edits their config; a consumer who believes every duplicate
-/// delivery is being commented onto its Jira issue, and is wrong, finds out when
-/// somebody asks why the audit trail is empty. Refusing costs nothing that
-/// works, because nothing consumes these keys and they were added in the same
-/// unmerged milestone as this gate -- there is no released configuration to
-/// break.
-///
-/// `jira.dedupe.identity` is deliberately absent: it is live, and
-/// [`rule_identity_label`](crate::rules::dedupe::rule_identity_label) is where.
-///
-/// Mirrored into `docs/USAGE.md` and compared against it by
-/// `scripts/check_docs.py`, in both directions, so the guide cannot describe a
-/// gated key as working or a working key as gated.
-pub const MILESTONE_GATED_KEYS: &[&str] = &[
-    "on_existing",
-    "update.when_resolved",
-    "migration.adopt",
-    "migration.summary_fallback",
-];
 
 /// Values [`LegacyLabelConfig::digest`] admits.
 ///
@@ -647,9 +632,8 @@ fn validate_jira_text(rule_id: &str, field: &str, value: &str) -> Result<()> {
 /// these errors names the offending key, previews the value it refused, and
 /// lists what would have worked.
 ///
-/// The id is previewed for the same reason the value is, and the reason
-/// [`gated_until_reconciliation_engine`] states: it is a YAML scalar from a
-/// repo-local config, so it is as long as its author wants and free to carry the
+/// The id is previewed for the same reason the value is: it is a YAML scalar from
+/// a repo-local config, so it is as long as its author wants and free to carry the
 /// newline a `::error::` needs to be read as a workflow command by the runner.
 fn validate_enumerated(rule_id: &str, key: &str, value: &str, supported: &[&str]) -> Result<()> {
     if !supported.contains(&value) {
@@ -659,78 +643,6 @@ fn validate_enumerated(rule_id: &str, key: &str, value: &str, supported: &[&str]
             crate::output::preview(value),
             supported.join(", ")
         );
-    }
-
-    Ok(())
-}
-
-/// The error a [`MILESTONE_GATED_KEYS`] entry produces.
-///
-/// `set_to` is the caller's own responsibility to bound -- every call site
-/// passes either a literal, a count, or a [`crate::output::preview`]. The rule id
-/// is previewed here rather than echoed: it is a YAML scalar from a repo-local
-/// config, so it is as long as its author wants and free to carry the newline a
-/// `::error::` needs to be read as a workflow command by the runner.
-fn gated_until_reconciliation_engine(rule_id: &str, key: &str, set_to: &str) -> anyhow::Error {
-    anyhow::anyhow!(
-        "Rule {} sets {key} to {set_to}, which no released version acts on: the reconciliation \
-         engine that reads it arrives in {RECONCILIATION_MILESTONE}. Remove the key until then. \
-         It is refused rather than ignored because a consumer who believes a policy is in force \
-         when it is not is worse off than one who gets this error.",
-        crate::output::preview(rule_id)
-    )
-}
-
-/// Refuses the reconciliation keys nothing in this release reads.
-///
-/// See [`MILESTONE_GATED_KEYS`] for why these fail closed rather than loading
-/// and doing nothing.
-///
-/// Run *after* the structural checks in [`validate_reconciliation`], so that a
-/// consumer preparing a `migration` block against their real labels still gets
-/// the specific error about their entry -- an unresolvable field path, a
-/// truncation the digest cannot produce -- rather than only being told the block
-/// is not live yet. The specific errors outlive this gate; the gate does not.
-fn validate_milestone_gate(rule: &RuleConfig) -> Result<()> {
-    if rule.on_existing != DEFAULT_ON_EXISTING {
-        // The value is one of `SUPPORTED_ON_EXISTING` by the time it reaches
-        // here -- `validate_enumerated` ran first -- but previewed anyway, so
-        // that widening the set can never widen this error.
-        return Err(gated_until_reconciliation_engine(
-            &rule.id,
-            "on_existing",
-            &crate::output::preview(&rule.on_existing),
-        ));
-    }
-
-    if rule.update.when_resolved != DEFAULT_WHEN_RESOLVED {
-        // Gated for the same reason as `on_existing`, and it is the key where
-        // accepting-and-ignoring is least visible: `skip` and `reconcile` are
-        // byte-identical today, because `finalize_action` reconciles onto any
-        // matching row regardless of status. A consumer who sets `reconcile` to
-        // stop a long-closed Jira issue swallowing new alerts would otherwise
-        // get a config that loads clean and changes nothing.
-        return Err(gated_until_reconciliation_engine(
-            &rule.id,
-            "update.when_resolved",
-            &crate::output::preview(&rule.update.when_resolved),
-        ));
-    }
-
-    if rule.migration.adopt {
-        return Err(gated_until_reconciliation_engine(
-            &rule.id,
-            "migration.adopt",
-            "true",
-        ));
-    }
-
-    if rule.migration.summary_fallback {
-        return Err(gated_until_reconciliation_engine(
-            &rule.id,
-            "migration.summary_fallback",
-            "true",
-        ));
     }
 
     Ok(())
@@ -764,8 +676,7 @@ fn validate_reconciliation(rule: &RuleConfig) -> Result<()> {
     let default_prefix = rule_label_prefix(rule);
     let mut declared: Vec<&str> = Vec::with_capacity(rule.migration.legacy_labels.len());
 
-    // The rule id is previewed everywhere below for the reason
-    // `gated_until_reconciliation_engine` states: it is a YAML scalar from a
+    // The rule id is previewed everywhere below: it is a YAML scalar from a
     // repo-local config, so it is unbounded and free to carry the newline a
     // `::error::` needs to be read as a workflow command by the runner. These
     // errors reach the step log through `main`'s `Result` like every other.
@@ -823,7 +734,17 @@ fn validate_reconciliation(rule: &RuleConfig) -> Result<()> {
         })?;
     }
 
-    validate_milestone_gate(rule)
+    if rule.reconciles_resolved_issues() && !rule.writes_to_existing() {
+        // Refused rather than ignored: the key bounds writes, and this rule makes
+        // none, so it would load cleanly and change nothing.
+        anyhow::bail!(
+            "Rule {} sets update.when_resolved to {WHEN_RESOLVED_RECONCILE}, but it writes nothing \
+             to an existing issue; set on_existing or migration.adopt as well",
+            crate::output::preview(&rule.id)
+        );
+    }
+
+    Ok(())
 }
 
 fn validate_config(config: &AutomationConfig) -> Result<()> {
@@ -938,10 +859,9 @@ fn validate_config(config: &AutomationConfig) -> Result<()> {
 mod tests {
     use super::{
         denied_env_var, is_forbidden_jira_text_char, load_config_from_str, parse_label_digest,
-        parse_preimage_prefix, AutomationConfig, LabelDigest, LegacyLabelSpec, MigrationConfig,
-        PreimagePrefix, UpdateConfig, DEFAULT_DEDUPE_IDENTITY, DEFAULT_LEGACY_JOINER,
-        DEFAULT_LEGACY_SEPARATOR, DEFAULT_ON_EXISTING, DEFAULT_PREIMAGE_PREFIX,
-        DEFAULT_WHEN_RESOLVED, ENV_ALLOWLIST_VAR, MILESTONE_GATED_KEYS, RECONCILIATION_MILESTONE,
+        parse_preimage_prefix, LabelDigest, LegacyLabelSpec, MigrationConfig, PreimagePrefix,
+        UpdateConfig, DEFAULT_DEDUPE_IDENTITY, DEFAULT_LEGACY_JOINER, DEFAULT_LEGACY_SEPARATOR,
+        DEFAULT_ON_EXISTING, DEFAULT_PREIMAGE_PREFIX, DEFAULT_WHEN_RESOLVED, ENV_ALLOWLIST_VAR,
         SUPPORTED_DEDUPE_IDENTITY, SUPPORTED_LEGACY_DIGESTS, SUPPORTED_ON_EXISTING,
         SUPPORTED_PREIMAGE_PREFIX, SUPPORTED_WHEN_RESOLVED,
     };
@@ -1687,9 +1607,8 @@ mod tests {
 
     #[test]
     fn a_config_naming_none_of_the_reconciliation_keys_keeps_todays_behaviour() {
-        // The whole point of the defaults: this milestone adds a schema, and an
-        // existing consumer who does not write any of it must be unable to tell
-        // that it landed.
+        // The whole point of the defaults: a consumer who writes none of these
+        // keys gets an Action that only creates.
         for fixture in ["minimal-critical", "dependabot-high"] {
             let config = load_config_from_str(fixtures::action_config(fixture))
                 .unwrap_or_else(|error| panic!("{fixture} should load: {error}"));
@@ -1713,67 +1632,23 @@ mod tests {
         }
     }
 
-    /// The rule schema without the milestone gate or the rest of validation.
-    ///
-    /// The reconciliation surface is a settled type landed ahead of the engine
-    /// that reads it, and `load_config_from_str` refuses the half of it nothing
-    /// acts on yet. The *type* still has to round-trip -- that is what "landed
-    /// ahead of the engine" means and what M4 will build on -- so the schema
-    /// assertions go through the deserializer directly and the behavioural ones
-    /// keep going through the loader.
-    fn load_schema_from_str(raw: &str) -> AutomationConfig {
-        yaml_serde::from_str(raw).expect("the reconciliation schema should deserialize")
-    }
-
     #[test]
     fn every_value_the_schema_documents_is_recognised() {
-        // Two claims, and the split between them is the milestone gate. A value
-        // that is *recognised* deserializes and survives its own enumeration
-        // check; a value that is *live* also survives the gate. Documenting the
-        // second where only the first is true is the defect this pins.
         for value in SUPPORTED_ON_EXISTING {
             let yaml = config_with(&format!("    on_existing: {value}\n"), "");
-            assert_eq!(load_schema_from_str(&yaml).rules[0].on_existing, *value);
-
-            let loaded = load_config_from_str(&yaml);
-            if *value == DEFAULT_ON_EXISTING {
-                let config = loaded
-                    .unwrap_or_else(|error| panic!("on_existing {value} should load: {error}"));
-                assert_eq!(config.rules[0].on_existing, *value);
-            } else {
-                let Err(error) = loaded else {
-                    panic!("on_existing {value} is gated and must not load");
-                };
-                let rendered = format!("{error:#}");
-                assert!(
-                    rendered.contains(RECONCILIATION_MILESTONE),
-                    "on_existing {value}: unexpected error: {rendered}"
-                );
-            }
+            let config = load_config_from_str(&yaml)
+                .unwrap_or_else(|error| panic!("on_existing {value} should load: {error}"));
+            assert_eq!(config.rules[0].on_existing, *value);
         }
 
         for value in SUPPORTED_WHEN_RESOLVED {
-            let yaml = config_with(&format!("    update:\n      when_resolved: {value}\n"), "");
-            assert_eq!(
-                load_schema_from_str(&yaml).rules[0].update.when_resolved,
-                *value
+            let yaml = config_with(
+                &format!("    on_existing: update\n    update:\n      when_resolved: {value}\n"),
+                "",
             );
-
-            let loaded = load_config_from_str(&yaml);
-            if *value == DEFAULT_WHEN_RESOLVED {
-                let config = loaded
-                    .unwrap_or_else(|error| panic!("when_resolved {value} should load: {error}"));
-                assert_eq!(config.rules[0].update.when_resolved, *value);
-            } else {
-                let Err(error) = loaded else {
-                    panic!("when_resolved {value} is gated and must not load");
-                };
-                let rendered = format!("{error:#}");
-                assert!(
-                    rendered.contains(RECONCILIATION_MILESTONE),
-                    "when_resolved {value}: unexpected error: {rendered}"
-                );
-            }
+            let config = load_config_from_str(&yaml)
+                .unwrap_or_else(|error| panic!("when_resolved {value} should load: {error}"));
+            assert_eq!(config.rules[0].update.when_resolved, *value);
         }
 
         for value in SUPPORTED_DEDUPE_IDENTITY {
@@ -1922,10 +1797,7 @@ mod tests {
             "",
         );
 
-        // Through the deserializer, not the loader: the block is refused until
-        // the engine that reads it ships, and the type is what has to be right
-        // in the meantime.
-        let config = load_schema_from_str(&yaml);
+        let config = load_config_from_str(&yaml).expect("the migration block should load");
         let rule = &config.rules[0];
 
         assert!(rule.migration.adopt);
@@ -1973,7 +1845,7 @@ mod tests {
             "        label_prefix: dependabot-alert\n",
         );
 
-        let config = load_schema_from_str(&yaml);
+        let config = load_config_from_str(&yaml).expect("the entry should load");
         let rule = &config.rules[0];
         let entry = &rule.migration.legacy_labels[0];
 
@@ -2205,51 +2077,52 @@ mod tests {
     }
 
     #[test]
-    fn every_gated_key_is_refused_with_an_error_naming_itself_and_its_milestone() {
-        // The keys nothing in this release reads. Accepting them would hand a
-        // consumer a configuration that loads, validates, and silently does not
-        // do what it says -- and `docs/USAGE.md` documents them, so the consumer
-        // has every reason to believe it does.
-        for (key, yaml) in [
-            ("on_existing", config_with("    on_existing: update\n", "")),
+    fn each_policy_authorises_exactly_the_writes_it_names() {
+        for (extra, updates, comments, writes) in [
+            ("", false, false, false),
+            ("    on_existing: noop\n", false, false, false),
+            ("    on_existing: update\n", true, false, true),
+            ("    on_existing: comment\n", false, true, true),
+            ("    on_existing: update_and_comment\n", true, true, true),
+            ("    migration:\n      adopt: true\n", false, false, true),
+            // It widens the lookup and writes nothing by itself.
             (
-                "update.when_resolved",
-                config_with("    update:\n      when_resolved: reconcile\n", ""),
-            ),
-            (
-                "migration.adopt",
-                config_with("    migration:\n      adopt: true\n", ""),
-            ),
-            (
-                "migration.summary_fallback",
-                config_with("    migration:\n      summary_fallback: true\n", ""),
+                "    migration:\n      summary_fallback: true\n",
+                false,
+                false,
+                false,
             ),
         ] {
-            assert!(
-                MILESTONE_GATED_KEYS.contains(&key),
-                "{key} is refused but not declared gated"
-            );
-
-            let Err(error) = load_config_from_str(&yaml) else {
-                panic!("{key} must not load as a working policy");
-            };
-            let error = format!("{error:#}");
-
-            assert!(
-                error.contains(key),
-                "the error must name the key it refused: {error}"
-            );
-            assert!(
-                error.contains(RECONCILIATION_MILESTONE),
-                "the error must name the milestone the key arrives in: {error}"
-            );
+            let config = load_config_from_str(&config_with(extra, ""))
+                .unwrap_or_else(|error| panic!("{extra} should load: {error}"));
+            let rule = &config.rules[0];
+            assert_eq!(rule.updates_existing(), updates, "{extra}");
+            assert_eq!(rule.comments_on_existing(), comments, "{extra}");
+            assert_eq!(rule.writes_to_existing(), writes, "{extra}");
+            assert!(!rule.reconciles_resolved_issues(), "{extra}");
         }
+    }
 
-        assert_eq!(
-            MILESTONE_GATED_KEYS.len(),
-            4,
-            "a key was added to the gate list without a case here"
+    #[test]
+    fn a_resolved_policy_with_nothing_to_write_is_refused() {
+        // `when_resolved` bounds the other keys. Alone it would load cleanly and
+        // change nothing, and its author would believe closed issues are covered.
+        let reconcile = "    update:\n      when_resolved: reconcile\n";
+        let error = format!(
+            "{:#}",
+            load_config_from_str(&config_with(reconcile, "")).unwrap_err()
         );
+        assert!(error.contains("update.when_resolved"), "{error}");
+        assert!(error.contains("on_existing"), "{error}");
+
+        for writer in [
+            "    on_existing: comment\n",
+            "    migration:\n      adopt: true\n",
+        ] {
+            let config =
+                load_config_from_str(&config_with(&format!("{writer}{reconcile}"), "")).unwrap();
+            assert!(config.rules[0].reconciles_resolved_issues(), "{writer}");
+        }
     }
 
     /// `yaml` with a rule id no bounded error can carry whole.
@@ -2274,14 +2147,13 @@ mod tests {
 
     #[test]
     fn a_reconciliation_error_stays_bounded_and_single_line() {
-        // Every error the reconciliation surface raises about a named rule, not
-        // just the gate's: they all reach `main`'s `Result` through
+        // Every error the reconciliation surface raises about a named rule: they all reach `main`'s `Result` through
         // `load_config_from_str` and `run_from_env`, and they all print into the
         // step log, so a raw id in any one of them is the same defect.
         for (case, yaml) in [
             (
-                "gated on_existing",
-                config_with("    on_existing: update\n", ""),
+                "update.when_resolved without a write",
+                config_with("    update:\n      when_resolved: reconcile\n", ""),
             ),
             (
                 "out-of-set on_existing",

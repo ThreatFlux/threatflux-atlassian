@@ -92,20 +92,6 @@ ACTION_CONFIG_ENUMS = {
 }
 REQUIRED_DEFAULT = "required"
 
-# The constants that decide which Action config keys the loader parses, validates
-# and then refuses, and which milestone it names when it does.
-#
-# The value table above is a NAME-level contract over what a key *accepts*; this
-# is the contract over whether setting it does anything at all. Both directions
-# matter and they fail differently. A key the loader refuses and the guide
-# documents in the present tense sends a consumer away believing a policy is in
-# force that is not -- which is the whole reason the loader refuses it rather
-# than ignoring it, and a guide that undoes that is worse than the silent accept.
-# A key the guide lists as refused and the loader accepts is the mirror image: a
-# working feature nobody is told they can use.
-ACTION_CONFIG_GATED_KEYS_CONST = "MILESTONE_GATED_KEYS"
-ACTION_CONFIG_MILESTONE_CONST = "RECONCILIATION_MILESTONE"
-
 # The documents whose `<!-- BEGIN ENV_VARS -->` blocks must together account for
 # the whole `JIRA_*` surface, and each of which must document all of it that is
 # not part of an encrypted-credential family.
@@ -501,109 +487,6 @@ def check_action_config_values(docs: dict[Path, str], errors: list[str]) -> int:
         errors,
     )
     return len(ACTION_CONFIG_ENUMS)
-
-
-def parse_gate_table(block: str) -> dict[str, str]:
-    """`{key: milestone}` from a `| key | milestone |` table.
-
-    Two cells rather than three, which is also what keeps this and
-    `parse_value_table` from reading each other's rows if the blocks are ever
-    moved next to one another.
-    """
-    rows: dict[str, str] = {}
-    for line in block.splitlines():
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != 2:
-            continue
-        key = re.fullmatch(r"`([^`]+)`", cells[0])
-        if key is None:
-            continue
-        rows[key.group(1)] = cells[1]
-    return rows
-
-
-def compare_action_config_gate(
-    documented: dict[str, str],
-    gated: list[str],
-    milestone: str,
-    errors: list[str],
-) -> None:
-    """Both directions of the milestone-gate contract, plus the milestone name."""
-    for key in sorted(set(documented) - set(gated)):
-        errors.append(
-            f"{rel_label(USAGE)} lists Action config key {key} as rejected, but "
-            "the config loader accepts it; a working key documented as refused "
-            "is a feature nobody is told they can use"
-        )
-
-    for key in sorted(set(gated) - set(documented)):
-        errors.append(
-            f"{rel_label(USAGE)} omits Action config key {key}, which the config "
-            f"loader rejects until {milestone}; documenting a refused key as "
-            "working is the defect the gate exists to prevent"
-        )
-
-    for key in sorted(set(documented) & set(gated)):
-        if documented[key] != milestone:
-            errors.append(
-                f"{rel_label(USAGE)} says {key} is rejected until "
-                f"{documented[key]!r}, but {ACTION_CONFIG_MILESTONE_CONST} is "
-                f"{milestone!r}"
-            )
-
-
-def action_config_gate_scan_is_sound(
-    gated: list[str] | None, milestone: str | None, errors: list[str]
-) -> bool:
-    """Whether both constants the gate comparison turns on were found.
-
-    Same guard, and same reason, as `action_config_scan_is_sound`: an empty gated
-    list compares equal to an empty documented table, so a scan that found
-    nothing would pass on a guide that documents every refused key as working --
-    which is exactly the failure this check exists to catch.
-    """
-    missing = sorted(
-        name
-        for name, found in (
-            (ACTION_CONFIG_GATED_KEYS_CONST, gated),
-            (ACTION_CONFIG_MILESTONE_CONST, milestone),
-        )
-        if found is None
-    )
-    if missing:
-        errors.append(
-            f"{rel_label(ACTION_CONFIG_SRC)} declares no {', '.join(missing)}; "
-            "the Action config gate check is not reading the source it thinks it "
-            "is, so the comparison it feeds proves nothing"
-        )
-        return False
-    return True
-
-
-def check_action_config_gate(docs: dict[Path, str], errors: list[str]) -> int:
-    """The documented milestone gate against the loader's own list."""
-    if not ACTION_CONFIG_SRC.is_file():
-        errors.append(
-            f"{rel_label(ACTION_CONFIG_SRC)} is missing; the Action config gate "
-            "check would be vacuous"
-        )
-        return 0
-
-    lists, scalars = scan_rust_str_constants(read(ACTION_CONFIG_SRC))
-    gated = lists.get(ACTION_CONFIG_GATED_KEYS_CONST)
-    milestone = scalars.get(ACTION_CONFIG_MILESTONE_CONST)
-    if not action_config_gate_scan_is_sound(gated, milestone, errors):
-        return 0
-
-    compare_action_config_gate(
-        parse_gate_table(
-            marked_block(docs[USAGE], "ACTION_CONFIG_GATED_KEYS", USAGE, errors)
-        ),
-        gated,
-        milestone,
-        errors,
-    )
-    return len(gated)
 
 
 def fenced_rust(block: str, path: Path, errors: list[str]) -> str:
@@ -1254,103 +1137,6 @@ def self_test() -> int:
         "a config scan that found no constants must not be treated as sound",
     )
 
-    # --- the milestone gate -----------------------------------------------
-    expect(
-        parse_gate_table(
-            "| Key | Rejected until |\n"
-            "|---|---|\n"
-            "| `on_existing` | M4 |\n"
-            "| `migration.adopt` | M4 |\n"
-        )
-        == {"on_existing": "M4", "migration.adopt": "M4"},
-        "a gate table must parse to its keys and their milestones",
-    )
-    expect(
-        parse_gate_table("| `on_existing` | `noop`, `update` | `noop` |\n") == {},
-        "a three-column value row is not a gate row",
-    )
-
-    # The real gate table, parsed the way the check parses it. As with the value
-    # table, whether it *agrees* with config.rs is the contract's job; this only
-    # keeps a formatting change from making the comparison silently vacuous.
-    real_gated, real_scalars = scan_rust_str_constants(read(ACTION_CONFIG_SRC))
-    expect(
-        set(
-            parse_gate_table(
-                marked_block(read(USAGE), "ACTION_CONFIG_GATED_KEYS", USAGE, [])
-            )
-        )
-        == set(real_gated.get(ACTION_CONFIG_GATED_KEYS_CONST, [])),
-        "the shipped gate table must parse to exactly the gated keys",
-    )
-    expect(
-        any(
-            "which the config loader rejects until" in error
-            for error in errors_for(
-                lambda errors: compare_action_config_gate(
-                    {"on_existing": "M4"},
-                    ["on_existing", "migration.adopt"],
-                    "M4",
-                    errors,
-                )
-            )
-        ),
-        "a gated key the guide does not list as rejected must fail",
-    )
-    expect(
-        any(
-            "but the config loader accepts it" in error
-            for error in errors_for(
-                lambda errors: compare_action_config_gate(
-                    {"on_existing": "M4", "invented": "M4"},
-                    ["on_existing"],
-                    "M4",
-                    errors,
-                )
-            )
-        ),
-        "a key the guide lists as rejected that the loader accepts must fail",
-    )
-    expect(
-        any(
-            "is rejected until 'M9'" in error
-            for error in errors_for(
-                lambda errors: compare_action_config_gate(
-                    {"on_existing": "M9"}, ["on_existing"], "M4", errors
-                )
-            )
-        ),
-        "a documented milestone the constant does not carry must fail",
-    )
-    expect(
-        action_config_gate_scan_is_sound(
-            real_gated.get(ACTION_CONFIG_GATED_KEYS_CONST),
-            real_scalars.get(ACTION_CONFIG_MILESTONE_CONST),
-            [],
-        ),
-        "the real config.rs scan must satisfy the gate vacuity guard",
-    )
-    expect(
-        any(
-            "proves nothing" in error
-            for error in errors_for(
-                lambda errors: action_config_gate_scan_is_sound(None, None, errors)
-            )
-        ),
-        "a gate scan that found neither constant must not be treated as sound",
-    )
-    expect(
-        any(
-            ACTION_CONFIG_MILESTONE_CONST in error
-            for error in errors_for(
-                lambda errors: action_config_gate_scan_is_sound(
-                    ["on_existing"], None, errors
-                )
-            )
-        ),
-        "the gate vacuity failure must name the constant it could not find",
-    )
-
     # --- the enhanced-search claims ---------------------------------------
     # The shipped documents, and then each half of the sentence pair that shipped
     # before them, so neither direction of this check can rot into a no-op.
@@ -1447,7 +1233,6 @@ def report(
     feature_count: int,
     env_count: int,
     action_key_count: int,
-    gated_key_count: int,
 ) -> int:
     if errors:
         print("Documentation contract failed:", file=sys.stderr)
@@ -1458,8 +1243,7 @@ def report(
     print(
         f"Documentation contract passed (MSRV {msrv}, {feature_count} feature "
         f"flags, {env_count} JIRA_ environment variables, {action_key_count} "
-        f"enumerated Action config keys, {gated_key_count} milestone-gated "
-        "Action config keys)."
+        "enumerated Action config keys)."
     )
     return 0
 
@@ -1488,12 +1272,9 @@ def main(argv: list[str]) -> int:
     feature_count = check_features(docs, sdk_manifest, errors)
     env_count = check_env_vars(docs, errors)
     action_key_count = check_action_config_values(docs, errors)
-    gated_key_count = check_action_config_gate(docs, errors)
     check_local_links(list(docs), errors)
 
-    return report(
-        errors, msrv, feature_count, env_count, action_key_count, gated_key_count
-    )
+    return report(errors, msrv, feature_count, env_count, action_key_count)
 
 
 if __name__ == "__main__":

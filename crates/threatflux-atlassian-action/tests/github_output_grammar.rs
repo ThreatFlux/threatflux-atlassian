@@ -262,7 +262,7 @@ fn write_entries(entries: &[(&str, &str)]) -> String {
     String::from_utf8(writer.into_inner()).expect("output should be utf-8")
 }
 
-/// The Action's five outputs, with `severity` carrying `value`.
+/// The Action's six outputs, with `severity` carrying `value`.
 ///
 /// `write` rather than `write_severity`: the allowlist is a second gate, and
 /// bypassing it here is what leaves the encoding alone under test.
@@ -275,7 +275,7 @@ fn outcome_file(severity: &str) -> String {
     write_entries(&borrowed)
 }
 
-/// The same five outputs in the form `write_outputs` used before the encoder:
+/// The same six outputs in the form `write_outputs` used before the encoder:
 /// one `name=value` line each, written with no encoding at all.
 fn plain_key_value_outcome_file(severity: &str) -> String {
     let mut raw = String::new();
@@ -285,7 +285,7 @@ fn plain_key_value_outcome_file(severity: &str) -> String {
     raw
 }
 
-/// The same five outputs in the heredoc form with a delimiter chosen without
+/// The same six outputs in the heredoc form with a delimiter chosen without
 /// reading the value, which is the shape a fixed-delimiter encoder takes.
 fn fixed_delimiter_outcome_file(severity: &str, delimiter: &str) -> String {
     let mut raw = String::new();
@@ -295,7 +295,7 @@ fn fixed_delimiter_outcome_file(severity: &str, delimiter: &str) -> String {
     raw
 }
 
-/// Names the cases for which `encode` produces a file that is not the five
+/// Names the cases for which `encode` produces a file that is not the six
 /// intended entries -- a forged entry, an overwritten one, or an unparseable
 /// file.
 fn cases_reaching_a_different_file(
@@ -312,12 +312,13 @@ fn cases_reaching_a_different_file(
         .collect()
 }
 
-fn outcome_entries(severity: &str) -> [(&'static str, String); 5] {
+fn outcome_entries(severity: &str) -> [(&'static str, String); 6] {
     [
         ("matched-rule-id", "severity-capture".to_string()),
         ("created", "false".to_string()),
         ("jira-issue-key", String::new()),
         ("deduped", "false".to_string()),
+        ("updated", "false".to_string()),
         ("severity", severity.to_string()),
     ]
 }
@@ -420,7 +421,7 @@ fn a_hostile_payload_cannot_forge_an_extra_output() {
         );
 
         let map = github_output_map(&raw).expect("the runner must parse the file");
-        assert_eq!(map.len(), 5, "case {}: exactly five outputs", payload.case);
+        assert_eq!(map.len(), 6, "case {}: exactly six outputs", payload.case);
         assert_eq!(
             map["created"], "false",
             "case {}: a value may not overwrite another output",
@@ -491,7 +492,7 @@ fn the_restrictive_production_regex_would_have_masked_the_encoding() {
         let entries = parse_github_output(&raw).expect("the runner must parse the file");
         let map = github_output_map(&raw).expect("the runner must parse the file");
 
-        assert_eq!(entries.len(), 5, "severity {severity:?}");
+        assert_eq!(entries.len(), 6, "severity {severity:?}");
         assert_eq!(map["created"], "false", "severity {severity:?}");
         assert_eq!(map["jira-issue-key"], "", "severity {severity:?}");
         assert_eq!(map["severity"], severity);
@@ -741,7 +742,7 @@ fn the_action_binary_writes_a_permissively_captured_severity() {
     assert!(success, "the run should succeed");
 
     let map = github_output_map(&raw).expect("the runner must parse the file");
-    assert_eq!(map.len(), 5);
+    assert_eq!(map.len(), 6);
     assert_eq!(map["matched-rule-id"], "permissive-severity-capture");
     assert_eq!(map["severity"], "high");
     assert_eq!(map["created"], "false");
@@ -758,7 +759,7 @@ fn the_action_binary_carries_a_forged_severity_without_forging_an_output() {
     // The step succeeds: the forgery is data, and the run it reports on -- a
     // Jira create or dedupe on a non-dry run -- has already happened by the time
     // this value is written. What has to hold is that the file still parses to
-    // exactly the five declared outputs.
+    // exactly the six declared outputs.
     assert!(success, "an unusual severity token must not fail the run");
 
     let entries = parse_github_output(&raw).expect("the runner must parse the file");
@@ -772,13 +773,14 @@ fn the_action_binary_carries_a_forged_severity_without_forging_an_output() {
             ("created".to_string(), "false".to_string()),
             ("jira-issue-key".to_string(), String::new()),
             ("deduped".to_string(), "false".to_string()),
+            ("updated".to_string(), "false".to_string()),
             ("severity".to_string(), forgery.to_lowercase()),
         ],
-        "the five declared outputs, with the forgery carried as one value"
+        "the six declared outputs, with the forgery carried as one value"
     );
 
     let map = github_output_map(&raw).expect("the runner must parse the file");
-    assert_eq!(map.len(), 5);
+    assert_eq!(map.len(), 6);
     assert_eq!(
         map["jira-issue-key"], "",
         "the forged key must not become the step's issue key"

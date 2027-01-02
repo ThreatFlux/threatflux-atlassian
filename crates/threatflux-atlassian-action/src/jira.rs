@@ -245,19 +245,7 @@ pub fn build_create_issue_request_with_limits(
             )
         })?;
 
-    let rendered_summary = render_template(&rule.jira.summary, event, rule_match)?;
-    if rendered_summary.trim().is_empty() {
-        anyhow::bail!("Rendered Jira summary cannot be empty");
-    }
-    let summary = truncate_chars(&rendered_summary, limits.max_summary_chars);
-    if summary.is_empty() {
-        // Only reachable through a caller-chosen limit of zero. Nothing of the
-        // summary is named: it is a rendered template over an issue body.
-        anyhow::bail!(
-            "A Jira summary limit of {} characters cannot carry a summary",
-            limits.max_summary_chars
-        );
-    }
+    let summary = render_summary_with_limit(rule, event, rule_match, limits.max_summary_chars)?;
 
     // A description that says nothing becomes no description at all rather than
     // an ADF document holding nothing: Jira would store the empty document, and
@@ -304,6 +292,39 @@ pub fn build_create_issue_request_with_limits(
         .map(V3User::by_account_id);
 
     Ok(V3CreateIssueRequest::new(fields))
+}
+
+/// The summary a create or an update writes: `jira.summary` rendered and cut to
+/// [`DEFAULT_MAX_SUMMARY_CHARS`].
+///
+/// # Errors
+///
+/// Fails when the rendered summary is empty.
+pub(crate) fn render_summary(
+    rule: &RuleConfig,
+    event: &GitHubIssueEvent,
+    rule_match: &RuleMatch,
+) -> Result<String> {
+    render_summary_with_limit(rule, event, rule_match, DEFAULT_MAX_SUMMARY_CHARS)
+}
+
+fn render_summary_with_limit(
+    rule: &RuleConfig,
+    event: &GitHubIssueEvent,
+    rule_match: &RuleMatch,
+    max_chars: usize,
+) -> Result<String> {
+    let rendered = render_template(&rule.jira.summary, event, rule_match)?;
+    if rendered.trim().is_empty() {
+        anyhow::bail!("Rendered Jira summary cannot be empty");
+    }
+    let summary = truncate_chars(&rendered, max_chars);
+    if summary.is_empty() {
+        // Only reachable through a caller-chosen limit of zero. Nothing of the
+        // summary is named: it is a rendered template over an issue body.
+        anyhow::bail!("A Jira summary limit of {max_chars} characters cannot carry a summary");
+    }
+    Ok(summary)
 }
 
 /// Whether `document` would render as a Jira description that says nothing.

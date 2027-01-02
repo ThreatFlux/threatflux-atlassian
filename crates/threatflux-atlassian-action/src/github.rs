@@ -55,6 +55,12 @@ pub struct Issue {
     pub body: Option<String>,
     pub html_url: String,
     pub user: Actor,
+    /// When the issue last changed, as the payload states it.
+    ///
+    /// Part of what tells one delivery from the next; see
+    /// [`crate::reconcile`]. Optional because nothing else depends on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

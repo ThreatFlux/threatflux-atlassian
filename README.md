@@ -176,8 +176,8 @@ commands and secret-handling options.
 
 ## GitHub Action
 
-The Docker action evaluates a committed rules file against the GitHub issue event, deduplicates matching work, and can
-create a Jira issue through the direct SDK. Deduplication walks `client.search_cursor` against
+The Docker action evaluates a committed rules file against the GitHub issue event, deduplicates matching work, and creates
+a Jira issue or, if the rule says so, updates the one that exists. Deduplication walks `client.search_cursor` against
 `POST /rest/api/3/search/jql`, and issue creation uses the v3 issue endpoint.
 
 Keep credentials in repository or organization secrets and pin the action to a reviewed full commit SHA in production:
