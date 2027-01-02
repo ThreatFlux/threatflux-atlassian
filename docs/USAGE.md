@@ -419,9 +419,9 @@ applies the rule to it anyway. Neither reopens it, and neither creates a second 
 label is still open, the delivery goes to that one instead. Setting `reconcile` on a rule that writes nothing to
 existing issues fails the config load.
 
-Before it writes, the Action reads the issue itself, because Jira's search can lag behind. If the issue no longer
-matches, or has lost the label it was found by, nothing is changed and the step fails. If several issues match, the
-reads also decide which one is the best match.
+Before it writes, the Action reads every issue the search found, because Jira's search can lag behind, and picks the
+best match from what they hold now. If the one the search put first no longer matches, or has lost the label it was
+found by, nothing is changed and the step fails.
 
 A failed step can be run again. GitHub then sends the original event, which can be older than what Jira shows, so a
 rule that updates stores the time of the event in the issue property `threatflux.source-event`, in the same request as
