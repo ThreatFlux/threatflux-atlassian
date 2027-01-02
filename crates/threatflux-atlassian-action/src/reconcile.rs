@@ -23,14 +23,20 @@
 //!
 //! A re-run sends the payload of the original event, so it can carry an older
 //! state of the GitHub issue than Jira already shows. So the event's
-//! `updated_at` is stored in an issue property, and an update from an older event
-//! is left out. The property travels in the request that writes the fields, the
-//! create as well as the edit, so Jira cannot hold one without the other.
+//! `updated_at` is stored in an issue property, and an update from an older
+//! event is left out. An event on any other issue the rule matched counts too,
+//! under an older label as well: which of them a delivery goes to can change
+//! between runs, for example when somebody reopens one. The property travels in
+//! the request that writes the fields, the create as well as the edit, so Jira
+//! cannot hold one without the other. An issue that two GitHub issues share
+//! holds only the event of the one that wrote last, so an older event of the
+//! other is not recognised there.
 //!
 //! Each comment ends with a marker derived from the GitHub event, and a delivery
-//! whose marker is already on the issue adds none. That covers a re-run. It does
-//! not cover two runs of one delivery at the same moment, which both look before
-//! either has written.
+//! whose marker is already on any issue the rule matches adds none. That covers a
+//! re-run. It does not cover two runs of one delivery at the same moment, which
+//! both look before either has written, nor a marker on an issue that has been
+//! labelled a duplicate since, because the rule no longer matches that one.
 //!
 //! # Duplicates
 //!
@@ -150,27 +156,29 @@ pub(crate) async fn apply(
         return Ok(reconciled);
     }
 
-    let mut copies = Vec::new();
-    for copy in others
+    // Every other match can hold a later event. Only a canonical one is a copy
+    // that may lose its label: an older label can name another GitHub issue.
+    let mut peers = Vec::new();
+    for peer in others
         .iter()
-        .filter(|other| other.tier == LadderTier::Canonical)
+        .filter(|other| rule.updates_existing() || other.tier == LadderTier::Canonical)
     {
-        copies.push((
-            copy,
-            stored_source(client, &copy.candidate.issue_key).await?,
+        peers.push((
+            peer,
+            stored_source(client, &peer.candidate.issue_key).await?,
         ));
     }
-    let mut source = if rule.updates_existing() || !copies.is_empty() {
+    let mut source = if rule.updates_existing() || !peers.is_empty() {
         stored_source(client, key).await?
     } else {
         None
     };
 
-    // A copy counts as well: writing an older state here while a copy holds the
-    // newer one would hide the newer one behind a duplicate label.
+    // The others count as well: an older state must not be written here because
+    // the newer one went to another issue.
     let ours = SourceEvent::of(delivery.event);
     let superseded = ours.as_ref().is_some_and(|ours| {
-        copies
+        peers
             .iter()
             .map(|(_, stored)| stored)
             .chain([&source])
@@ -194,15 +202,20 @@ pub(crate) async fn apply(
     }
 
     if rule.comments_on_existing() {
-        reconciled.changed |= comment_once(client, delivery, key).await?;
+        reconciled.changed |= comment_once(client, delivery, key, others).await?;
     }
 
     // Only the lowest id takes the label from others. See the module docs.
     if rewrites && ours.is_some() {
         source = ours;
     }
-    if copies.iter().all(|(copy, _)| target.id() < copy.id()) {
-        for (copy, stored) in &copies {
+    let copies = || {
+        peers
+            .iter()
+            .filter(|(peer, _)| peer.tier == LadderTier::Canonical)
+    };
+    if copies().all(|(copy, _)| target.id() < copy.id()) {
+        for (copy, stored) in copies() {
             let caught_up = stored
                 .as_ref()
                 .is_none_or(|stored| source.as_ref().is_some_and(|source| source.covers(stored)));
@@ -381,12 +394,23 @@ fn build_update(
     Ok(request)
 }
 
-/// Comments on `key` unless this delivery already did. Returns whether it posted.
-async fn comment_once(client: &AtlassianClient, delivery: Delivery<'_>, key: &str) -> Result<bool> {
+/// Comments on `key` unless this delivery already commented there or on one of
+/// the `others` the rule matched. Returns whether it posted.
+async fn comment_once(
+    client: &AtlassianClient,
+    delivery: Delivery<'_>,
+    key: &str,
+    others: &[Target<'_>],
+) -> Result<bool> {
     let marker = delivery_marker(delivery.event)?;
-    if has_marker(client, key, &marker).await? {
-        tracing::info!("This delivery is already recorded in a comment on the Jira issue");
-        return Ok(false);
+    let other_keys = others
+        .iter()
+        .map(|other| other.candidate.issue_key.as_str());
+    for key in std::iter::once(key).chain(other_keys) {
+        if has_marker(client, key, &marker).await? {
+            tracing::info!("This delivery is already recorded in a comment on a Jira issue");
+            return Ok(false);
+        }
     }
 
     client
@@ -1359,6 +1383,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_older_event_stays_out_of_a_reopened_issue_when_another_shows_a_newer_one() {
+        // No adoption, so both issues keep the label of an older release.
+        let rule = rule("    on_existing: update\n");
+        let old = legacy(&rule);
+        let mut newer = event();
+        newer.issue.updated_at = Some("2026-05-04T12:41:08Z".to_string());
+
+        let mock = jira_with(&[issue(7, &[&old], "done"), issue(8, &[&old], "new")]).await;
+        run(&mock, &rule, &newer).await.unwrap();
+        let first = writes(&mock).await;
+        assert_eq!(sent(&first), [("PUT".to_string(), path_of("KAN-8"))]);
+        let stored = first[0].body_json().unwrap()["properties"][0].clone();
+
+        // Somebody reopens KAN-7, which now comes first and says nothing about
+        // the event it shows.
+        for (event, expected) in [
+            (event(), vec![]),
+            (newer, vec![("PUT".to_string(), path_of("KAN-7"))]),
+        ] {
+            let mock = jira_with(&[issue(7, &[&old], "new"), issue(8, &[&old], "new")]).await;
+            mock.stub("GET", &property_of("KAN-8"), Step::json(200, &stored))
+                .await;
+            let outcome = run(&mock, &rule, &event).await.unwrap();
+            assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-7"));
+            assert_eq!(sent(&writes(&mock).await), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_issue_on_an_older_label_neither_loses_it_nor_holds_up_the_copies() {
+        let rule = rule("    on_existing: update\n");
+        let mock = jira_with(&[
+            issue(7, &[&legacy(&rule)], "new"),
+            issue(9, &[&canonical()], "new"),
+            issue(10, &[&canonical()], "new"),
+        ])
+        .await;
+        run(&mock, &rule, &event()).await.unwrap();
+        assert_eq!(
+            sent(&writes(&mock).await),
+            ["KAN-9", "KAN-10"].map(|key| ("PUT".to_string(), path_of(key)))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delivery_is_not_recorded_again_when_another_copy_comes_first() {
+        let rule = rule("    on_existing: comment\n");
+        for label in [canonical(), legacy(&rule)] {
+            let held = |statuses: [&str; 2]| {
+                [
+                    issue(9, &[&label], statuses[0]),
+                    issue(10, &[&label], statuses[1]),
+                ]
+            };
+            let mock = jira_with(&held(["done", "new"])).await;
+            run(&mock, &rule, &event()).await.unwrap();
+            let first = writes(&mock).await;
+            assert_eq!(sent(&first), [("POST".to_string(), comments_of("KAN-10"))]);
+
+            // Somebody reopens the one and closes the other before the re-run.
+            let mock = JiraMock::start().await;
+            let held = held(["new", "done"]);
+            mock.stub("POST", SEARCH, hits(&held)).await;
+            let noted = json!({"id": "1", "body": first[0].body_json().unwrap()["body"]});
+            for (issue, comments) in held.iter().zip([json!([]), json!([noted])]) {
+                let key = issue["key"].as_str().unwrap();
+                mock.stub("GET", &path_of(key), Step::json(200, issue))
+                    .await;
+                mock.stub(
+                    "GET",
+                    &comments_of(key),
+                    Step::json(
+                        200,
+                        &json!({
+                            "comments": comments,
+                            "startAt": 0,
+                            "total": comments.as_array().unwrap().len(),
+                        }),
+                    ),
+                )
+                .await;
+            }
+            let outcome = run(&mock, &rule, &event()).await.unwrap();
+            assert_eq!(outcome.jira_issue_key.as_deref(), Some("KAN-9"));
+            assert!(!outcome.updated);
+            assert!(writes(&mock).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn a_refused_update_fails_the_run_before_the_comment() {
         let rule = rule("    on_existing: update_and_comment\n");
         let mock = JiraMock::start().await;
@@ -1480,12 +1594,14 @@ mod tests {
         .await;
         mock.stub("GET", &path_of("KAN-9"), Step::json(200, &copies[0]))
             .await;
-        mock.stub(
-            "GET",
-            &comments_of("KAN-9"),
-            Step::json(200, &json!({"comments": [], "total": 0})),
-        )
-        .await;
+        for key in ["KAN-9", "KAN-10"] {
+            mock.stub(
+                "GET",
+                &comments_of(key),
+                Step::json(200, &json!({"comments": [], "total": 0})),
+            )
+            .await;
+        }
         mock.stub(
             "POST",
             &comments_of("KAN-9"),
