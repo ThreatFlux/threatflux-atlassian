@@ -72,7 +72,7 @@ jobs:
       actions: write
       contents: write
       pull-requests: write
-    uses: ThreatFlux/github_actions/.github/workflows/reusable-auto-release.yml@68e807e963b9ad8d5b026173f4960621b01c15d2 # v0.9.1
+    uses: ThreatFlux/github_actions/.github/workflows/reusable-auto-release.yml@354d17193cd5c03f77f194aa0e4b059f0031f4c8 # v0.10.0
     with:
       bump: ${{ github.event.inputs.version_bump || 'auto' }}
       # Below 1.0.0 a breaking change raises the minor version. Without this the
@@ -86,6 +86,11 @@ jobs:
       # repository's pull_request CI. Once that PR is merged, the next run tags
       # the merged commit with the App token.
       create-pr: true
+      changelog-file: CHANGELOG.md
+      release-pictures: |
+        tflux-atlassian --version
+        tflux-atlassian profile --version
+      release-pictures-build: --package threatflux-atlassian-cli
       # Explicit manual bumps own distinct reserved branches so an automatic
       # patch proposal cannot replace an open manual major/minor release PR.
       release-branch: >-
